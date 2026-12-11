@@ -28,3 +28,4 @@ anyhow.workspace = true
 thiserror.workspace = true
 csv.workspace = true
 psl = "2.1.244"
+flate2 = "1"

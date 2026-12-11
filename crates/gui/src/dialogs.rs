@@ -71,12 +71,13 @@ pub enum ConfigPage {
     Robots,
     Include,
     Exclude,
+    CustomSearch,
     Speed,
     UserAgent,
 }
 
 impl ConfigPage {
-    pub const ALL: [ConfigPage; 9] = [
+    pub const ALL: [ConfigPage; 10] = [
         Self::Crawl,
         Self::Limits,
         Self::Speed,
@@ -84,6 +85,7 @@ impl ConfigPage {
         Self::Robots,
         Self::Include,
         Self::Exclude,
+        Self::CustomSearch,
         Self::UserAgent,
         Self::Advanced,
     ];
@@ -97,6 +99,7 @@ impl ConfigPage {
             Self::Robots => "robots.txt",
             Self::Include => "Include",
             Self::Exclude => "Exclude",
+            Self::CustomSearch => "Custom Search",
             Self::Speed => "Speed",
             Self::UserAgent => "User-Agent",
         }
@@ -118,6 +121,8 @@ pub struct ConfigDialog {
     draft: CrawlConfig,
     include_text: String,
     exclude_text: String,
+    forbidden_text: String,
+    required_text: String,
     test_url: String,
     detected_browser: Option<Option<String>>,
 }
@@ -130,6 +135,8 @@ impl Default for ConfigDialog {
             draft: CrawlConfig::default(),
             include_text: String::new(),
             exclude_text: String::new(),
+            forbidden_text: String::new(),
+            required_text: String::new(),
             test_url: String::new(),
             detected_browser: None,
         }
@@ -143,6 +150,8 @@ impl ConfigDialog {
         self.draft = cfg.clone();
         self.include_text = cfg.include_patterns.join("\n");
         self.exclude_text = cfg.exclude_patterns.join("\n");
+        self.forbidden_text = cfg.forbidden_phrases.join("\n");
+        self.required_text = cfg.required_phrases.join("\n");
         self.detected_browser = None;
     }
 
@@ -180,6 +189,8 @@ impl ConfigDialog {
                     self.draft = CrawlConfig::default();
                     self.include_text.clear();
                     self.exclude_text.clear();
+                    self.forbidden_text.clear();
+                    self.required_text.clear();
                 }
                 let valid = self.draft.validate();
                 match &valid {
@@ -290,6 +301,33 @@ impl ConfigDialog {
                     RobotsMode::IgnoreButReport => "Every URL is fetched, and those robots.txt disallows are still flagged as blocked.",
                     RobotsMode::Ignore => "robots.txt is not read for crawling decisions at all.",
                 });
+            }
+            ConfigPage::CustomSearch => {
+                hint(ui, p, "Phrases to look for on every page of the site, one per line. Matching ignores case and \
+                    accepts regular expressions. Text is searched as visitors read it; start a line with html: to search \
+                    the page's HTML instead (for tracking codes, tags or attributes). Results are in the Custom Search tab.");
+                let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+                section(ui, "Must not appear");
+                let edit = egui::TextEdit::multiline(&mut self.forbidden_text)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("lorem ipsum\nOld Brand Name");
+                if ui.add(edit).changed() {
+                    cfg.forbidden_phrases = lines(&self.forbidden_text);
+                }
+                section(ui, "Must appear");
+                let edit = egui::TextEdit::multiline(&mut self.required_text)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("html:GTM-XXXXXXX\nAll rights reserved");
+                if ui.add(edit).changed() {
+                    cfg.required_phrases = lines(&self.required_text);
+                }
+                if let Err(e) = cfg.compile_phrases() {
+                    ui.colored_label(p.danger, e.to_string());
+                }
             }
             ConfigPage::Include | ConfigPage::Exclude => {
                 let including = self.page == ConfigPage::Include;

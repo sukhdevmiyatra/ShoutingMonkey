@@ -13,6 +13,11 @@ pub enum LinkKind {
     Canonical,
     Hreflang,
     Redirect,
+    /// `<link rel="amphtml">`: the page's AMP version.
+    Amphtml,
+    /// `<link rel="next">` / `<link rel="prev">`: paginated series.
+    Next,
+    Prev,
 }
 
 impl LinkKind {
@@ -26,6 +31,9 @@ impl LinkKind {
             LinkKind::Canonical => "canonical",
             LinkKind::Hreflang => "hreflang",
             LinkKind::Redirect => "redirect",
+            LinkKind::Amphtml => "amphtml",
+            LinkKind::Next => "next",
+            LinkKind::Prev => "prev",
         }
     }
 }
@@ -44,6 +52,8 @@ pub struct Link {
 
 /// An `<img>` without both width and height attributes.
 pub const LINK_NO_SIZE: u8 = 1;
+/// An image with `alt=""`: marked decorative on purpose, not missing alt.
+pub const LINK_EMPTY_ALT: u8 = 2;
 
 /// Everything extracted from one HTML document.
 #[derive(Debug, Clone, Default)]
@@ -70,6 +80,8 @@ pub struct PageData {
     pub canonical_relative: bool,
     /// Headings skip a level going down (an H2 followed by an H4).
     pub heading_skip: bool,
+    /// H2 to H6 headings with no text.
+    pub empty_headings: u32,
     pub has_viewport: bool,
     pub has_open_graph: bool,
     pub has_twitter_card: bool,
@@ -78,6 +90,15 @@ pub struct PageData {
     /// SimHash of the main content (header, nav, footer and asides left
     /// out), for finding near-duplicate pages.
     pub content_simhash: u64,
+    /// The page is an AMP page (`<html amp>` or `<html ⚡>`).
+    pub is_amp: bool,
+    /// An AMP page loads the AMP runtime and has the required boilerplate.
+    pub amp_boilerplate: bool,
+    /// JSON-LD findings: dangling references, missing required properties,
+    /// hidden FAQ answers, and dates (meta tags fill in missing dates).
+    pub sd: crate::sd::Findings,
+    /// Visible text of the body, for custom search. Not stored.
+    pub text: String,
     pub links: Vec<Link>,
 }
 
@@ -89,8 +110,58 @@ fn has_token(attr: Option<&str>, token: &str) -> bool {
     attr.is_some_and(|v| v.split_whitespace().any(|t| t.eq_ignore_ascii_case(token)))
 }
 
+/// Elements whose boundaries separate words when rendered, as `innerText`
+/// would (`<h1>Hello<br>World</h1>` reads "Hello World", not "HelloWorld").
+fn breaks_words(name: &str) -> bool {
+    matches!(
+        name,
+        "br" | "p" | "div" | "li" | "ul" | "ol" | "dl" | "dt" | "dd" | "tr" | "td" | "th" | "table"
+            | "section" | "article" | "header" | "footer" | "nav" | "aside" | "main" | "figure"
+            | "figcaption" | "blockquote" | "pre" | "address" | "hr" | "h1" | "h2" | "h3" | "h4"
+            | "h5" | "h6" | "option" | "button" | "label" | "input" | "select" | "textarea"
+    )
+}
+
+/// The rendered text of an element: text nodes in order, with a space where
+/// a line break or block boundary separates words, and without the contents
+/// of script, style and other never-rendered elements. Iterative, so deep
+/// markup cannot overflow the stack.
 fn text_of(e: ElementRef) -> String {
-    norm::normalize_ws(&e.text().collect::<String>())
+    enum Step<N> {
+        Visit(N),
+        Space,
+    }
+    let mut out = String::new();
+    let mut stack: Vec<Step<_>> =e.children().rev().map(Step::Visit).collect();
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Space => out.push(' '),
+            Step::Visit(node) => match node.value() {
+                Node::Text(t) => out.push_str(t),
+                Node::Element(el) => {
+                    if matches!(el.name(), "script" | "style" | "noscript" | "template" | "svg" | "math") {
+                        continue;
+                    }
+                    let gap = breaks_words(el.name());
+                    if gap {
+                        out.push(' ');
+                        stack.push(Step::Space);
+                    }
+                    stack.extend(node.children().rev().map(Step::Visit));
+                }
+                _ => {}
+            },
+        }
+    }
+    norm::normalize_ws(&out)
+}
+
+/// Whether an element sits inside inline SVG or MathML, whose `<title>`
+/// elements are tooltips, not the page title.
+fn in_foreign_content(e: ElementRef) -> bool {
+    e.ancestors()
+        .filter_map(ElementRef::wrap)
+        .any(|a| matches!(a.value().name(), "svg" | "math"))
 }
 
 /// Visible text of the body: all text nodes outside script/style-like
@@ -136,11 +207,13 @@ pub fn parse_html(html: &str, page_url: &Url) -> PageData {
         .and_then(|h| page_url.join(h.trim()).ok())
         .unwrap_or_else(|| page_url.clone());
 
+    // document.title: the first HTML <title> in the document, wherever a
+    // sloppy page put it, but never an inline SVG's tooltip <title>. Its
+    // text is taken as is (a title holds text only, never markup).
     let title = doc
-        .select(&sel("head title"))
-        .next()
-        .or_else(|| doc.select(&sel("title")).next())
-        .map(text_of)
+        .select(&sel("title"))
+        .find(|e| !in_foreign_content(*e))
+        .map(|e| norm::normalize_ws(&e.text().collect::<String>()))
         .filter(|t| !t.is_empty());
 
     let meta = |name: &str| {
@@ -166,11 +239,19 @@ pub fn parse_html(html: &str, page_url: &Url) -> PageData {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty());
 
-    let h1 = doc.select(&sel("h1")).map(text_of).collect();
-    let h2 = doc.select(&sel("h2")).map(text_of).collect();
+    // Headings in a <template> are inert markup a script may copy in later,
+    // not part of the page, and an SVG's own <h1> is not an HTML heading.
+    let headings = |q: &str| {
+        doc.select(&sel(q))
+            .filter(|e| !in_foreign_content(*e) && !e.ancestors().filter_map(ElementRef::wrap).any(|a| a.value().name() == "template"))
+            .collect::<Vec<_>>()
+    };
+    let h1 = headings("h1").into_iter().map(text_of).collect();
+    let h2 = headings("h2").into_iter().map(text_of).collect();
+    let empty_headings = headings("h2, h3, h4, h5, h6").into_iter().filter(|e| text_of(*e).is_empty() && e.select(&sel("img")).next().is_none()).count() as u32;
     let heading_skip = {
-        let levels: Vec<u8> = doc
-            .select(&sel("h1, h2, h3, h4, h5, h6"))
+        let levels: Vec<u8> = headings("h1, h2, h3, h4, h5, h6")
+            .into_iter()
             .filter_map(|e| e.value().name()[1..].parse().ok())
             .collect();
         levels.windows(2).any(|w| w[1] > w[0] + 1)
@@ -222,6 +303,12 @@ pub fn parse_html(html: &str, page_url: &Url) -> PageData {
             push(v.attr("href"), LinkKind::Canonical, String::new(), false, 0);
         } else if has_token(rel, "stylesheet") {
             push(v.attr("href"), LinkKind::Stylesheet, String::new(), false, 0);
+        } else if has_token(rel, "amphtml") {
+            push(v.attr("href"), LinkKind::Amphtml, String::new(), false, 0);
+        } else if has_token(rel, "next") {
+            push(v.attr("href"), LinkKind::Next, String::new(), false, 0);
+        } else if has_token(rel, "prev") || has_token(rel, "previous") {
+            push(v.attr("href"), LinkKind::Prev, String::new(), false, 0);
         } else if has_token(rel, "alternate") && v.attr("hreflang").is_some() {
             let code = v.attr("hreflang").unwrap_or("").trim().to_string();
             push(v.attr("href"), LinkKind::Hreflang, code, false, 0);
@@ -244,7 +331,9 @@ pub fn parse_html(html: &str, page_url: &Url) -> PageData {
         let v = e.value();
         let alt = v.attr("alt").map(norm::normalize_ws).unwrap_or_default();
         let sized = v.attr("width").is_some() && v.attr("height").is_some();
-        push(v.attr("src"), LinkKind::Image, alt, false, if sized { 0 } else { LINK_NO_SIZE });
+        let decorative = alt.is_empty() && v.attr("alt").is_some();
+        let flags = if sized { 0 } else { LINK_NO_SIZE } | if decorative { LINK_EMPTY_ALT } else { 0 };
+        push(v.attr("src"), LinkKind::Image, alt, false, flags);
     }
     for e in doc.select(&sel("script[src]")) {
         push(e.value().attr("src"), LinkKind::Script, String::new(), false, 0);
@@ -253,8 +342,33 @@ pub fn parse_html(html: &str, page_url: &Url) -> PageData {
         push(e.value().attr("src"), LinkKind::Iframe, String::new(), false, 0);
     }
 
-    let (structured_data, jsonld_errors) = structured_data(&doc);
+    let (structured_data, jsonld_errors, jsonld) = structured_data(&doc);
     let text = visible_text(&doc);
+    let mut sd = crate::sd::examine(&jsonld, &crate::sd::words(&text));
+    // Dates from meta tags when the JSON-LD gives none.
+    let meta_prop = |names: &[&str]| {
+        doc.select(&sel("meta[property][content], meta[name][content]")).find_map(|e| {
+            let key = e.value().attr("property").or(e.value().attr("name"))?.trim().to_ascii_lowercase();
+            names.contains(&key.as_str()).then(|| e.value().attr("content").unwrap_or("").to_string())
+        })
+    };
+    for (names, slot) in [
+        (&["article:published_time", "datepublished"][..], &mut sd.date_published),
+        (&["article:modified_time", "og:updated_time", "datemodified"][..], &mut sd.date_modified),
+    ] {
+        if slot.is_none()
+            && let Some(v) = meta_prop(names)
+        {
+            match crate::sd::iso_date(&v) {
+                Ok(d) => *slot = d,
+                Err(crate::sd::BadDate) => sd.date_invalid += 1,
+            }
+        }
+    }
+    let html_el = doc.root_element().value();
+    let is_amp = html_el.attr("amp").is_some() || html_el.attr("⚡").is_some();
+    let amp_boilerplate = doc.select(&sel("style[amp-boilerplate]")).next().is_some()
+        && doc.select(&sel("script[src]")).any(|e| e.value().attr("src").is_some_and(|s| s.contains("cdn.ampproject.org/v0") || s.contains("ampjs.org/v0")));
     PageData {
         title,
         meta_description,
@@ -271,11 +385,16 @@ pub fn parse_html(html: &str, page_url: &Url) -> PageData {
         meta_refresh,
         canonical_relative,
         heading_skip,
+        empty_headings,
         has_viewport,
         has_open_graph,
         has_twitter_card,
         insecure_forms,
         content_simhash: simhash(&main_text(&doc)),
+        is_amp,
+        amp_boilerplate,
+        sd,
+        text,
         links,
     }
 }
@@ -308,18 +427,22 @@ pub fn simhash(text: &str) -> u64 {
 
 /// Formats and JSON-LD types of the page's structured data, and how many
 /// JSON-LD blocks failed to parse.
-fn structured_data(doc: &Html) -> (Option<String>, u32) {
+fn structured_data(doc: &Html) -> (Option<String>, u32, Vec<serde_json::Value>) {
     let mut found: Vec<String> = vec![];
     let mut types: Vec<String> = vec![];
     let mut errors = 0;
     let mut has_jsonld = false;
+    let mut blocks = vec![];
     for e in doc.select(&sel("script[type]")) {
         if !e.value().attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("application/ld+json")) {
             continue;
         }
         has_jsonld = true;
         match serde_json::from_str::<serde_json::Value>(&e.text().collect::<String>()) {
-            Ok(v) => collect_types(&v, &mut types, 0),
+            Ok(v) => {
+                collect_types(&v, &mut types, 0);
+                blocks.push(v);
+            }
             Err(_) => errors += 1,
         }
     }
@@ -335,7 +458,7 @@ fn structured_data(doc: &Html) -> (Option<String>, u32) {
     types.sort();
     types.dedup();
     found.extend(types);
-    ((!found.is_empty()).then(|| found.join(", ")), errors)
+    ((!found.is_empty()).then(|| found.join(", ")), errors, blocks)
 }
 
 fn collect_types(v: &serde_json::Value, out: &mut Vec<String>, depth: u32) {
@@ -438,6 +561,29 @@ mod tests {
         assert_eq!(find("https://example.com/img-link").anchor, "Logo");
         assert_eq!(find("https://example.com/i.png").kind, LinkKind::Image);
         assert!(!p.links.iter().any(|l| l.url.starts_with("mailto")));
+    }
+
+    #[test]
+    fn heading_and_title_text_like_a_browser() {
+        let u = Url::parse("https://example.com/").unwrap();
+        let p = parse_html(
+            r#"<html><head><meta charset="utf-8"></head><body>
+               <svg><title>Menu icon</title></svg>
+               <h1>Krawler:<br>a network<span> for </span><em>AI</em>&nbsp;agents<script>x()</script></h1>
+               <h1><div>Line one</div><div>Line two</div></h1>
+               <h1><svg><title>logo</title></svg>Brand</h1>
+               <template><h1>Not rendered</h1></template>
+               <title>Late title</title>
+               </body></html>"#,
+            &u,
+        );
+        assert_eq!(p.title.as_deref(), Some("Late title"), "an SVG tooltip is not the page title");
+        assert_eq!(p.h1, vec!["Krawler: a network for AI agents", "Line one Line two", "Brand"]);
+
+        let only_svg = parse_html("<html><body><svg><title>icon</title></svg><h1>X</h1></body></html>", &u);
+        assert_eq!(only_svg.title, None, "a page whose only <title> is an SVG's has no title");
+        let inline = parse_html("<h1>Kra<b>wler</b></h1>", &u);
+        assert_eq!(inline.h1, vec!["Krawler"], "inline markup does not split words");
     }
 
     #[test]

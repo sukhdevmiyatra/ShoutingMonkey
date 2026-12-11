@@ -30,7 +30,7 @@ The progress bar shows how much of what has been found so far is done, and the s
 
 **Pause** stops new requests (those in flight finish). **Stop** ends the crawl and keeps everything found so far. Pressing **Start** while a crawl runs offers to stop it and start the new one.
 
-Whether you type `example.com` or `www.example.com`, you get the same crawl: both are one site, and if one answers without redirecting but names the other as its canonical, the crawl moves to the main address and says so in **Issues → Crawl notes**.
+Whether you type `example.com`, `www.example.com` or `http://example.com`, you get the same crawl. When the address you typed redirects to the site's main address (another scheme, the www or bare host, or a missing trailing slash), the crawl starts from the main address and says so in **Issues → Crawl notes**; the typed address is not listed as a page of the site. The same happens when it answers without redirecting but names the main address as its canonical. If a page on the site links to the old address, that link is crawled and reported as a redirect like any other.
 
 ## The window
 
@@ -93,8 +93,15 @@ Open **Configuration** in the menu bar.
 | Rendering | JavaScript rendering, the wait after page load, and the browser to use |
 | robots.txt | Respect it, ignore it, or crawl everything and report what it would block |
 | Include / Exclude | Regular expressions for URLs to crawl or skip, with a tester |
+| Custom Search | Phrases that must not appear on any page, and phrases every page must have (see below) |
 | User-Agent | ShoutingMonkey, Googlebot, Bingbot, browsers or a custom string |
 | Advanced | Response timeout, retries, and keeping each page's HTML |
+
+### Custom Search
+
+Use it to find what no built-in check knows about your site: placeholder text left in (`lorem ipsum`), an old company name, a phone number that changed, or a tracking code that should be on every page. Write one phrase per line under **Must not appear** or **Must appear**. Matching ignores case and accepts regular expressions, so `colou?r` finds both spellings.
+
+Phrases are matched against the text a visitor reads. Start a line with `html:` to search the page's HTML instead, which is how you check for tags and attributes: `html:GTM-ABC123`, `html:<meta name="robots"`. Results are in the **Custom Search** tab, with the phrase found or missing for each page. From the command line, use `--forbid` and `--require`, each as many times as needed.
 
 **Save Configuration As…** and **Load Configuration…** keep settings in a file; **Clear Default Configuration** restores the defaults. Only crawl sites you own or have permission to crawl, and set a speed limit on sites you don't control.
 

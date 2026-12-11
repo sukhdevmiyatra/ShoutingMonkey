@@ -16,5 +16,7 @@ pub mod norm;
 pub mod parse;
 pub mod render;
 pub mod robots;
+pub mod sd;
+pub mod files;
 pub mod sitemap;
 pub mod store;

@@ -10,6 +10,9 @@ use crate::config::CrawlConfig;
 /// the page client: the crawler records them and queues `location` itself.
 #[derive(Debug, Clone)]
 pub struct Fetched {
+    /// The address that answered: the requested one, or where redirects
+    /// led when the client follows them.
+    pub final_url: String,
     pub status: u16,
     pub content_type: Option<String>,
     pub location: Option<String>,
@@ -19,9 +22,13 @@ pub struct Fetched {
     /// Bytes received, or the Content-Length when the body was not read.
     pub size: Option<u64>,
     pub body: Option<String>,
+    /// The raw bytes instead of `body`, for PDFs and images.
+    pub bytes: Option<Vec<u8>>,
     /// True when the body hit `max_response_bytes` and was cut short.
     pub truncated: bool,
     pub elapsed_ms: u64,
+    /// Time until the response headers arrived (time to first byte).
+    pub ttfb_ms: u64,
 }
 
 /// HTTP client for crawled pages. `follow_redirects` is only for auxiliary
@@ -81,6 +88,33 @@ pub fn decode_body(bytes: &[u8], content_type: Option<&str>) -> String {
     declared.decode(bytes).0.into_owned()
 }
 
+/// What kind of network failure an error is, for telling DNS, TLS,
+/// timeout and refused connections apart: "dns", "tls", "timeout",
+/// "refused" or "connection".
+pub fn error_kind(e: &reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        return "timeout";
+    }
+    let mut chain = String::new();
+    let mut src: Option<&dyn std::error::Error> = Some(e);
+    while let Some(s) = src {
+        chain.push_str(&s.to_string().to_ascii_lowercase());
+        chain.push(' ');
+        src = s.source();
+    }
+    if chain.contains("dns") || chain.contains("lookup") || chain.contains("no such host") || chain.contains("name or service not known") {
+        "dns"
+    } else if chain.contains("certificate") || chain.contains("tls") || chain.contains("ssl") || chain.contains("handshake") {
+        "tls"
+    } else if chain.contains("refused") || chain.contains("actively refused") {
+        "refused"
+    } else if chain.contains("timed out") {
+        "timeout"
+    } else {
+        "connection"
+    }
+}
+
 /// Human-readable error with its causes (reqwest's top-level message alone
 /// is just "error sending request for url").
 pub fn describe_error(e: &reqwest::Error) -> String {
@@ -107,6 +141,9 @@ pub fn describe_error(e: &reqwest::Error) -> String {
     msg
 }
 
+/// How much of an image is read to find its pixel size.
+const IMAGE_HEAD_BYTES: usize = 512 * 1024;
+
 /// GET `url` once. The body is only downloaded when `want_body` says so for
 /// the response's status and content type, and is capped at `max_bytes`.
 pub async fn fetch_once(
@@ -117,6 +154,8 @@ pub async fn fetch_once(
 ) -> reqwest::Result<Fetched> {
     let start = Instant::now();
     let mut resp = client.get(url.as_str()).send().await?;
+    let ttfb_ms = start.elapsed().as_millis() as u64;
+    let final_url = resp.url().to_string();
     let status = resp.status();
     let headers = resp.headers();
     let content_type = header_str(headers, header::CONTENT_TYPE);
@@ -129,9 +168,13 @@ pub async fn fetch_once(
         .join("
 ");
 
-    let (mut size, mut body, mut truncated) = (resp.content_length(), None, false);
+    let (mut size, mut body, mut bytes, mut truncated) = (resp.content_length(), None, None, false);
+    let ct_lower = content_type.as_deref().unwrap_or("").to_ascii_lowercase();
+    let is_image = ct_lower.starts_with("image/");
+    let binary = is_image || ct_lower.starts_with("application/pdf");
     if want_body(status, content_type.as_deref()) {
-        let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+        // An image's size is in its header: the start of the file will do.
+        let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX).min(if is_image { IMAGE_HEAD_BYTES } else { usize::MAX });
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = resp.chunk().await? {
             let room = cap.saturating_sub(buf.len());
@@ -142,11 +185,21 @@ pub async fn fetch_once(
             }
             buf.extend_from_slice(&chunk);
         }
-        size = Some(buf.len() as u64);
-        body = Some(decode_body(&buf, content_type.as_deref()));
+        if is_image && truncated {
+            // Only the header was wanted: the size stays the Content-Length.
+            truncated = false;
+        } else {
+            size = Some(buf.len() as u64);
+        }
+        if binary {
+            bytes = Some(buf);
+        } else {
+            body = Some(decode_body(&buf, content_type.as_deref()));
+        }
     }
 
     Ok(Fetched {
+        final_url,
         status: status.as_u16(),
         content_type,
         location,
@@ -154,8 +207,10 @@ pub async fn fetch_once(
         headers: all_headers,
         size,
         body,
+        bytes,
         truncated,
         elapsed_ms: start.elapsed().as_millis() as u64,
+        ttfb_ms,
     })
 }
 

@@ -1,6 +1,6 @@
 # ShoutingMonkey check reference
 
-Every technical SEO check ShoutingMonkey runs on a crawl: 107 issues (20 errors, 50 warnings, 37 notices) in 20 tabs. Each has a stable check id, used in reports, `--fail-on` and Crawl Compare.
+Every technical SEO check ShoutingMonkey runs on a crawl: 160 issues (30 errors, 79 warnings, 51 notices) in 26 tabs. Each has a stable check id, used in reports, `--fail-on` and Crawl Compare.
 
 This page is generated from the code (`shoutingmonkey-cli checks --markdown`), so it always matches what the app reports.
 
@@ -27,10 +27,11 @@ Other filters: All, HTML, JavaScript, CSS and Images.
 | Redirection (3xx) | Warning | Low | Internal URLs that send visitors somewhere else. Every link to one costs an extra round trip. | Point links straight at the final URL. Inlinks shows where each redirect is linked from. | `response_codes.redirection` |
 | Redirection (Meta Refresh) | Warning | Low | Pages that redirect with a meta refresh tag instead of an HTTP redirect. | Use a 301 redirect on the server, and link to the destination directly. | `response_codes.meta_refresh` |
 | Redirect Chain | Warning | Medium | Redirects that lead to another redirect before reaching a page. | Point the first URL straight at the final destination. Bulk Export > Reports > Redirect Chains lists every hop. | `response_codes.redirect_chain` |
+| Redirect Loop | Error | High | Redirects that lead back to an address already on their chain, so the page never loads. | Break the loop: point every URL on it straight at the page that should answer. | `response_codes.redirect_loop` |
 | Client Error (4xx) | Error | High | Internal URLs that answer 404 Not Found, 410 Gone or another client error. | Fix or remove the links to them, or redirect each to its closest replacement. | `response_codes.client_error` |
 | Server Error (5xx) | Error | High | Internal URLs where the server failed to answer. Search engines drop pages that keep failing. | Check the server's error log for these URLs. Errors that come and go often mean an overloaded server. | `response_codes.server_error` |
 
-Other filters: All, Success (2xx), All Errors (4xx, 5xx, No Response).
+Other filters: All, No Response: DNS Failure, No Response: SSL/TLS Error, No Response: Timeout, No Response: Connection Refused, Success (2xx), All Errors (4xx, 5xx, No Response).
 
 ### URL
 
@@ -53,6 +54,7 @@ Other filters: All.
 | Issue | Type | Priority | What it means | How to fix | Check id |
 |---|---|---|---|---|---|
 | HTTP URLs | Error | High | Internal URLs served without encryption. Browsers mark them not secure and traffic can be read in transit. | Serve everything over HTTPS, redirect HTTP to HTTPS, and update internal links. | `security.http` |
+| HTTPS Redirects to HTTP | Error | High | HTTPS URLs that redirect to a plain HTTP address, dropping visitors from a secure connection. Often a trailing-slash or www redirect built with the wrong scheme. | Make the redirect keep https (build the Location from the request's scheme, or write it as a relative path). | `security.redirect_to_http` |
 | Mixed Content | Error | High | HTTPS pages loading images, scripts, stylesheets or frames over HTTP. Browsers block or flag them. | Load every resource over HTTPS. The Resources tab lists the HTTP ones. | `security.mixed_content` |
 | Form on HTTPS Posts to HTTP | Error | High | HTTPS pages with a form that sends what people type over plain HTTP. | Point every form action at an HTTPS address. | `security.insecure_form` |
 | Missing HSTS Header | Warning | Low | HTTPS pages without Strict-Transport-Security, so browsers may still try plain HTTP first. | Send Strict-Transport-Security with a long max-age once the whole site works over HTTPS. | `security.hsts_missing` |
@@ -77,6 +79,8 @@ Other filters: All, HTTPS URLs.
 | Response Time Over 1 Second | Warning | Medium | Pages the server took more than a second to send. Slow pages lose visitors and crawl budget. | Cache the pages, speed up database queries, or use a CDN. | `performance.slow` |
 | Response Time Over 3 Seconds | Error | High | Pages the server took more than three seconds to send. | Find what makes these pages slow on the server; caching usually helps most. | `performance.very_slow` |
 | HTML Over 1 MB | Warning | Medium | Pages whose HTML alone is over 1 MB, which is slow to download and parse. | Remove inlined data, long lists and embedded assets from the HTML. | `performance.large_html` |
+| Slow Time to First Byte | Notice | Medium | Pages where the server took more than 600 ms to start answering. Google's guidance is to stay under 800 ms. | Cache rendered pages or put a CDN in front of the site; a slow first byte usually means work on every request. | `performance.slow_ttfb` |
+| Cannot Be Cached | Notice | Low | Pages sent with Cache-Control: no-store, so browsers and CDNs must fetch them again every time. | Use no-store only for private pages; let public pages be cached, even briefly. | `performance.no_store` |
 
 Other filters: All.
 
@@ -93,6 +97,8 @@ Other filters: All.
 | Over 580 Pixels | Notice | Medium | Titles wider than about 580 pixels are truncated on desktop results. | Shorten the title; the SERP Preview tab shows how it will look. | `page_titles.over_580px` |
 | Below 200 Pixels | Notice | Low | Titles using a small part of the space a result offers. | Use the room to describe the page more fully. | `page_titles.below_200px` |
 | Same as H1 | Notice | Low | Pages whose title repeats the main heading word for word. | Consider wording that complements the heading. | `page_titles.same_as_h1` |
+| Only the Site Name | Warning | High | Pages (other than the home page) whose title is nothing but the site name most titles end or start with, so every such page looks the same in search results. | Write a title that says what the page is about, followed by the site name. | `page_titles.brand_only` |
+| Off the Title Template | Notice | Low | Pages whose title leaves out the site name that nearly every other title includes, often a sign of a page built outside the usual template. | Check the page's template and give it the same title pattern as the rest of the site. | `page_titles.off_template` |
 
 Other filters: All.
 
@@ -129,6 +135,7 @@ Other filters: All.
 | Duplicate | Notice | Low | Pages whose first H2 matches another page's. | Check the headings describe each page's own content. | `h2.duplicate` |
 | Over 70 Characters | Notice | Low | Long subheadings are hard to scan. | Keep subheadings short. | `h2.over_70` |
 | Non-Sequential Headings | Notice | Low | Pages whose headings skip a level, such as an H2 followed by an H4, which confuses screen readers. | Step heading levels one at a time. | `h2.non_sequential` |
+| Empty Subheadings | Warning | Low | Pages with an H2 to H6 that has no text, often left by a page builder. Screen readers announce them as blank headings. | Remove the empty heading tags, or give them text. | `h2.empty_headings` |
 
 Other filters: All.
 
@@ -150,12 +157,13 @@ Other filters: All.
 | Issue | Type | Priority | What it means | How to fix | Check id |
 |---|---|---|---|---|---|
 | Over 100 KB | Notice | Medium | Images over 100 KB, which slow down the pages showing them. | Compress them, serve WebP or AVIF, and size them for how they are displayed. | `images.over_100kb` |
-| Missing Alt Text | Error | Low | Images shown on at least one page with no alt text, so screen readers have nothing to say. | Describe meaningful images in alt; mark decorative ones with alt="" deliberately. | `images.missing_alt` |
+| Missing Alt Text | Error | Low | Images shown on at least one page without an alt attribute, so screen readers fall back to reading the file name. Images with alt="" are marked decorative on purpose and are not counted. | Describe meaningful images in alt; give decorative ones alt="". | `images.missing_alt` |
+| Over 2,500 Pixels | Notice | Medium | Images wider or taller than 2,500 pixels, more than almost any screen shows. Each visit downloads pixels nobody sees. | Resize them to the largest size they are displayed at (double it for high-density screens), or serve sizes with srcset. | `images.large_dimensions` |
 | Alt Text Over 100 Characters | Notice | Low | Images with very long alt text, which is tiring to listen to. | Keep alt text to a short description. | `images.alt_over_100` |
 | Missing Size Attributes | Notice | Low | Images placed without width and height, so the page jumps around while they load. | Set width and height on each img so the browser can reserve the space. | `images.missing_size` |
 | Broken | Error | Medium | Images that fail to load, leaving gaps on the pages that use them. | Fix the image address or upload the missing file. | `images.broken` |
 
-Other filters: All.
+Other filters: All, Decorative (Empty Alt).
 
 ### Structured Data
 
@@ -163,8 +171,24 @@ Other filters: All.
 |---|---|---|---|---|---|
 | Missing | Notice | Low | Pages without structured data, which can make them eligible for richer results. | Add JSON-LD that matches the content, such as Article, Product or Organization. | `structured_data.missing` |
 | JSON-LD Parse Errors | Error | Medium | Pages with a JSON-LD block that is not valid JSON. Search engines ignore the whole block. | Fix the JSON syntax; a validator such as the Rich Results Test points at the error. | `structured_data.parse_errors` |
+| Missing Required Properties | Warning | Medium | Pages whose JSON-LD declares a rich-result type (Product, Event, Recipe, JobPosting, BreadcrumbList, FAQPage and others) without a property search engines require for it, so the page cannot get that result. | Add the properties listed in the Missing Required Properties column. | `structured_data.missing_required` |
+| References to Undefined @id | Warning | Low | Pages whose JSON-LD points at a node by @id that the page never defines. Search engines read one page at a time, so the reference leads nowhere. | Define the referenced node on the page (for example the Organization in an @graph), or write it out in place. | `structured_data.unresolved_ids` |
+| FAQ Not Visible on Page | Warning | Medium | Pages with FAQPage markup whose questions do not appear in the page's text. Markup must describe content visitors can see. | Show every marked-up question and answer on the page, or remove those from the markup. | `structured_data.faq_not_visible` |
 
 Other filters: All, Contains Structured Data, JSON-LD, Microdata, RDFa.
+
+### Dates
+
+| Issue | Type | Priority | What it means | How to fix | Check id |
+|---|---|---|---|---|---|
+| Invalid Date Format | Warning | Low | Pages giving datePublished, dateModified or article:published_time in a format other than ISO 8601, so search engines may ignore or misread it. | Write dates as 2024-05-31 or 2024-05-31T09:00:00+01:00. | `dates.invalid` |
+| Date in the Future | Warning | Medium | Pages dated later than today, usually a template or time-zone mistake. | Fix the date the page outputs. | `dates.future` |
+| Modified Before Published | Notice | Low | Pages whose last-modified date is earlier than their publish date. Normal for a post edited and then scheduled; elsewhere usually a template mixing up the two fields. | Output dateModified as the later of the last edit and the publish date. | `dates.modified_before_published` |
+| Article Without a Publish Date | Notice | Low | Pages marked up as an article with no datePublished, so search engines have to guess the date they show. | Add datePublished (and dateModified when updated) to the article markup. | `dates.article_undated` |
+| Not Updated in Two Years | Notice | Low | Pages whose most recent date is over two years old. Fine for timeless content, worth a review for anything that ages. | Review and update the content, then update dateModified. Leave it if nothing changed. | `dates.stale` |
+| Sitemap Lastmod Behind the Page | Notice | Low | Pages whose sitemap lastmod is older than the date the page itself shows, so search engines are told nothing changed when it did. | Generate lastmod from the same field as the page's modified date. | `dates.sitemap_behind` |
+
+Other filters: All, Has a Date.
 
 ### Social Tags
 
@@ -172,6 +196,25 @@ Other filters: All, Contains Structured Data, JSON-LD, Microdata, RDFa.
 |---|---|---|---|---|---|
 | Missing Open Graph | Notice | Low | Pages without Open Graph tags, so links shared on social networks show whatever the network guesses. | Add og:title, og:description, og:image and og:url. | `social.no_open_graph` |
 | Missing Twitter Card | Notice | Low | Pages without a twitter:card tag. | Add twitter:card (usually summary_large_image). | `social.no_twitter_card` |
+
+Other filters: All.
+
+### PDFs
+
+| Issue | Type | Priority | What it means | How to fix | Check id |
+|---|---|---|---|---|---|
+| Missing Document Title | Warning | Low | PDFs with no title in their document properties. Search results then show the file name or a guess instead. | Set the title in the source document's properties (File > Properties) before exporting. | `pdfs.no_title` |
+| No Text Layer | Warning | Medium | PDFs without any text, usually scans saved as images. Search engines and screen readers cannot read them reliably. | Export from the original document, or run OCR so the PDF has real text. | `pdfs.no_text` |
+| Over 10 MB | Notice | Low | PDFs over 10 MB, slow to open on mobile connections. | Compress the images inside, or split the document. | `pdfs.over_10mb` |
+
+Other filters: All, Noindex (X-Robots-Tag).
+
+### Custom Search
+
+| Issue | Type | Priority | What it means | How to fix | Check id |
+|---|---|---|---|---|---|
+| Contains a Forbidden Phrase | Warning | Medium | Pages containing one of the phrases set under Configuration > Custom Search as forbidden, such as placeholder text or an old brand name. | Remove or replace the phrase on each page listed. | `custom_search.forbidden` |
+| Missing a Required Phrase | Warning | Medium | Pages missing one of the phrases set under Configuration > Custom Search as required, such as a tracking ID or legal notice. | Add what is missing, usually in the page template. | `custom_search.missing_required` |
 
 Other filters: All.
 
@@ -184,6 +227,7 @@ Other filters: All.
 | Canonicalised | Warning | High | Pages whose canonical names a different URL, asking not to be indexed themselves. | Make sure that is intended, and link internally to the canonical URL. | `canonicals.canonicalised` |
 | Missing | Warning | Medium | Pages without a canonical tag, leaving search engines to guess among duplicates. | Add a self-referencing canonical to indexable pages. | `canonicals.missing` |
 | Non-Indexable Canonical | Error | High | Canonicals pointing at a redirect, an error or a noindex page; search engines may ignore them. | Point each canonical at an indexable page that answers 200. | `canonicals.non_indexable` |
+| Canonical Blocked by Robots.txt | Error | High | Canonicals pointing at a URL robots.txt blocks. Search engines cannot read it to confirm it, so they may ignore the canonical. | Allow the canonical URL in robots.txt, or point the canonical at a crawlable page. | `canonicals.blocked` |
 | Canonical to Another Domain | Warning | High | Pages handing their search presence to a different host or protocol. | Point canonicals at the same site unless content really is syndicated. | `canonicals.other_domain` |
 | Canonical Chain | Warning | Medium | Canonicals pointing at a page that itself names another canonical. | Point every page straight at the final canonical URL. | `canonicals.chain` |
 | Canonical Is Relative | Warning | Low | Canonical tags written as relative URLs, which are resolved inconsistently. | Write the canonical as a full absolute URL. | `canonicals.relative` |
@@ -209,11 +253,31 @@ Other filters: All, Index, Follow, None, NoArchive, NoSnippet, Max-Snippet, Max-
 | Non-Indexable URLs in Sitemap | Error | Medium | Sitemap entries that are noindex or canonicalised elsewhere. A sitemap should list indexable URLs only. | Remove them from the sitemap or make them indexable. | `sitemaps.non_indexable` |
 | Redirects in Sitemap | Warning | Medium | Sitemap entries that redirect. | List the final destination URL instead. | `sitemaps.redirects` |
 | Errors in Sitemap | Error | High | Sitemap entries that answer with an error or not at all. | Remove dead URLs from the sitemap, or restore the pages. | `sitemaps.errors` |
+| Blocked by Robots.txt in Sitemap | Error | Medium | Sitemap entries robots.txt blocks. The sitemap asks for them to be crawled while robots.txt forbids it. | Remove them from the sitemap, or allow them in robots.txt. | `sitemaps.blocked` |
+| Listed More Than Once | Notice | Low | URLs listed more than once across the site's sitemaps, often in two sitemap files. | List each URL in one sitemap only. | `sitemaps.duplicate` |
+| No Readable Sitemap | Warning | Medium | The site has no sitemap the crawler could read: none named in robots.txt and none at /sitemap.xml, or none that loaded. | Publish an XML sitemap of the indexable pages (Bulk Export > Sitemaps can build one) and name it in robots.txt with a Sitemap: line. | `sitemaps.none_readable` |
 | Missing Lastmod | Notice | Low | Sitemap entries without a lastmod date, which search engines use to decide what to recrawl. | Write each page's real last-modified date into the sitemap. | `sitemaps.lastmod_missing` |
 | Lastmod in the Future | Warning | Low | Sitemap entries dated in the future, which makes the date worthless as a signal. | Write the real modified date. | `sitemaps.lastmod_future` |
 | Malformed Lastmod | Warning | Low | Sitemap dates not in the W3C format search engines expect. | Write lastmod as YYYY-MM-DD or a full date and time with a time zone. | `sitemaps.lastmod_malformed` |
 
 Other filters: All, URLs in Sitemap.
+
+### Sitemap Files
+
+| Issue | Type | Priority | What it means | How to fix | Check id |
+|---|---|---|---|---|---|
+| File Error | Error | High | Sitemaps named in robots.txt or a sitemap index that do not load. | Fix the address, publish the file, or remove the reference to it. | `sitemap_files.error` |
+| Malformed XML | Error | High | Sitemaps whose XML breaks part-way, so the entries after the error are lost. | Generate the sitemap with an XML library, and escape & as &amp; in URLs. | `sitemap_files.malformed` |
+| Empty | Warning | Medium | Sitemaps that load but list nothing. | Fill the sitemap, or stop referencing it. | `sitemap_files.empty` |
+| Over 50,000 URLs | Error | Medium | Sitemaps over the 50,000-URL limit. Search engines may ignore the whole file. | Split it into files of up to 50,000 URLs, listed by a sitemap index. | `sitemap_files.too_many_urls` |
+| Over 50 MB | Error | Medium | Sitemaps larger than the 50 MB (uncompressed) limit. The crawler stops reading at 50 MB, and so may search engines. | Split the file, listing the parts in a sitemap index. | `sitemap_files.too_large` |
+| Index Inside an Index | Warning | Medium | Sitemap indexes listed by another index. The sitemap protocol does not allow nesting, so search engines may skip them. | List every sitemap file directly in one top-level index. | `sitemap_files.nested_index` |
+| URLs on Another Host | Warning | Medium | Sitemaps listing URLs on a host other than their own, such as www URLs in the bare domain's sitemap. Search engines ignore those entries unless the other host is verified. | List only URLs on the sitemap's own host and protocol, normally the site's main address. | `sitemap_files.other_hosts` |
+| Mixed HTTP and HTTPS | Warning | Medium | Sitemaps listing http URLs from an https site, or the other way round. | List every URL on the site's main protocol. | `sitemap_files.other_scheme` |
+| Inconsistent Trailing Slashes | Notice | Low | Sitemaps listing some folder-style URLs with a trailing slash and some without, so some entries are likely redirects or duplicates. | Write every URL the way the site serves it, usually all with or all without the slash. | `sitemap_files.mixed_slashes` |
+| Listed URLs Not Crawled | Notice | Low | Sitemaps listing URLs the crawl did not reach, because of the URL limit, the include and exclude rules, or the start folder. | Raise the URL limit or adjust Include / Exclude to check them all. | `sitemap_files.not_crawled` |
+
+Other filters: All.
 
 ### Hreflang
 
@@ -225,6 +289,34 @@ Other filters: All, URLs in Sitemap.
 | Missing Return Links | Error | Medium | Pages naming a language version that does not name them back. hreflang must be mutual to work. | Add the missing hreflang link on each alternate page. | `hreflang.no_return` |
 
 Other filters: All, Contains Hreflang.
+
+### Pagination
+
+| Issue | Type | Priority | What it means | How to fix | Check id |
+|---|---|---|---|---|---|
+| Pagination URL Not in a Link | Warning | Medium | Pages whose rel=next or rel=prev URL is not also an ordinary link on the page. Search engines no longer use rel=next/prev, so they only find the next page through a real link. | Link to the next and previous pages with plain <a href> links. | `pagination.not_in_anchor` |
+| Pagination URL Not 200 | Warning | Medium | Pages whose next or previous page redirects or errors. | Point rel=next/prev at the live address of the neighbouring page. | `pagination.target_error` |
+| Pagination URL Not Indexable | Warning | Medium | Pages whose next or previous page is noindex or canonicalised elsewhere, so the items listed on it are harder to find. | Let paginated pages be indexed, each with a canonical to itself. | `pagination.target_non_indexable` |
+| Multiple Next or Prev | Warning | Low | Pages naming more than one next or previous page, so the sequence is ambiguous. | Output a single rel=next and a single rel=prev. | `pagination.multiple` |
+| Points to Itself | Warning | Low | Pages whose rel=next or rel=prev is their own address. | Point them at the neighbouring pages, and leave out rel=next on the last page and rel=prev on the first. | `pagination.loop` |
+| Broken Sequence | Warning | Low | Pages whose next page does not point back to them with rel=prev, so the series does not join up. | Make every page's rel=prev the page that named it as rel=next. | `pagination.sequence_error` |
+| Paginated Page Canonicalised | Warning | Medium | Page 2 and later pages with a canonical to another URL, usually page 1. Search engines then drop them, and the items only they list. | Give each paginated page a canonical to itself. | `pagination.canonicalised` |
+| Only Reached Through rel=next/prev | Notice | Low | Pages whose next or previous page no ordinary link on the site points to. | Add numbered or next/previous links to the paginated pages. | `pagination.unlinked` |
+
+Other filters: All, First Page, Page 2 and Later.
+
+### AMP
+
+| Issue | Type | Priority | What it means | How to fix | Check id |
+|---|---|---|---|---|---|
+| AMP Version Not 200 | Error | High | Pages whose rel=amphtml points at a URL that redirects or errors. | Point amphtml at the live AMP page, or remove the tag. | `amp.target_error` |
+| AMP Link to a Non-AMP Page | Warning | Medium | Pages whose rel=amphtml target is an ordinary HTML page rather than an AMP page. | Point amphtml at the AMP version, or remove the tag. | `amp.target_not_amp` |
+| AMP Page Without Canonical | Error | High | AMP pages with no canonical link. Every AMP page needs one, to the regular page or to itself. | Add <link rel="canonical"> pointing at the regular version. | `amp.missing_canonical` |
+| Canonical Does Not Link Back | Warning | Medium | AMP pages whose canonical page does not name them as its AMP version, so the pair is not connected. | Add <link rel="amphtml"> on the regular page pointing at this AMP page. | `amp.not_reciprocal` |
+| Missing AMP Runtime or Boilerplate | Warning | High | AMP pages without the AMP script or the amp-boilerplate style, so they are not valid AMP. | Include https://cdn.ampproject.org/v0.js and the required <style amp-boilerplate>. | `amp.missing_boilerplate` |
+| AMP Page Noindex | Warning | Medium | AMP pages marked noindex, so they cannot appear in search. | Remove noindex, or remove the AMP version and its amphtml link. | `amp.noindex` |
+
+Other filters: All, AMP Pages.
 
 ### JavaScript
 
@@ -248,6 +340,9 @@ Other filters: All, Rendered.
 | Internal Nofollow Outlinks | Warning | Low | Pages with nofollow links to other pages on the same site. | Remove nofollow from internal links you want crawled. | `links.internal_nofollow` |
 | Internal Outlinks With No Anchor Text | Notice | Low | Pages with internal links that have no text or image alt to describe the target. | Give links descriptive text, or alt text on linked images. | `links.no_anchor_text` |
 | Non-Descriptive Anchor Text | Notice | Low | Pages with links such as "click here" or "read more", which say nothing about the target. | Use link text that names what the linked page is about. | `links.non_descriptive` |
+| Links Mix www and Non-www | Warning | Medium | Pages linking to the site's other host name (www or bare), so every such click goes through a redirect or reaches a duplicate. | Link to the site's main host name everywhere. | `links.mixed_www` |
+| Links Mix HTTP and HTTPS | Warning | Medium | Pages linking to the site over the other protocol, usually http:// links on an https site. | Use the site's main protocol in every internal link, or relative links. | `links.mixed_scheme` |
+| Same Anchor Text, Different Pages | Notice | Low | Pages reached by link text that the site also uses for another page, so the pages compete for the same words. | Give each page its own link text, or merge pages that really cover the same thing. | `links.same_anchor_targets` |
 | High External Outlinks | Warning | Low | Pages with more than 100 links to other sites. | Check they are useful and not spam, for example in comments. | `links.high_external` |
 | High Internal Outlinks | Warning | Low | Pages with more than 1,000 internal links, so each counts for little. | Trim navigation and lists to what helps people. | `links.high_internal` |
 | High Crawl Depth | Notice | Low | Pages more than four clicks from the start page get crawled and found less. | Link to important pages from higher up in the site. | `links.high_depth` |

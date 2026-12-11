@@ -359,12 +359,12 @@ fn every_menu_and_action() {
 
     // Every tab and filter loads without a query error.
     for (vi, v) in VIEWS.iter().enumerate() {
-        for fi in 0..v.filters.len() {
+        for (fi, filter) in v.filters.iter().enumerate() {
             h.state_mut().notice = None;
             h.state_mut().go_to(vi, fi);
             settle(&mut h, 120);
             if let Some(n) = &h.state().notice {
-                assert!(!matches!(n.kind, NoticeKind::Error), "{}: {}", v.filters[fi].slug, n.text);
+                assert!(!matches!(n.kind, NoticeKind::Error), "{}: {}", filter.slug, n.text);
             }
         }
     }

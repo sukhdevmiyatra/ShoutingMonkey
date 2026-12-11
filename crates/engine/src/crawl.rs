@@ -27,7 +27,7 @@ use crate::parse::{self, LinkKind, PageData};
 use crate::render::Renderer;
 use crate::robots::{self, Robots};
 use crate::sitemap;
-use crate::store::{LinkRecord, Store, UrlRecord};
+use crate::store::{LinkRecord, SitemapEntry, SitemapFile, Store, UrlRecord};
 
 /// What the crawl is doing right now, for the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +191,8 @@ struct Ctx {
     scope: Scope,
     include: Vec<regex::Regex>,
     exclude: Vec<regex::Regex>,
+    /// Custom search phrases: (forbidden, required).
+    phrases: (Vec<crate::config::Phrase>, Vec<crate::config::Phrase>),
     fallback_delay: f32,
     frontier: Mutex<Frontier>,
     limiter: Mutex<HostLimiter>,
@@ -200,6 +202,9 @@ struct Ctx {
     sitemap_urls: Mutex<HashMap<String, Option<String>>>,
     /// Sitemap URLs to crawl once link discovery is done, if no link led there.
     sitemap_backlog: Mutex<Vec<String>>,
+    /// The sitemap files read and every entry they list, recorded when
+    /// the crawl ends.
+    sitemaps: Mutex<(Vec<SitemapFile>, Vec<SitemapEntry>)>,
     /// `scheme://host/folder/` prefixes the crawl stays within.
     start_folders: RwLock<Vec<String>>,
     /// Set once the start page has pointed the crawl at the site's main
@@ -238,9 +243,11 @@ impl Ctx {
         self.cfg.crawl_outside_start_folder || inside_folders(url, &self.start_folders.read().unwrap())
     }
 
-    /// Cheap pre-fetch gate. Seeds (depth 0) are always crawled.
+    /// Cheap pre-fetch gate. The start addresses (and where they redirect)
+    /// are always crawled; everything else, sitemap URLs included, has to
+    /// pass the scope and the include/exclude patterns.
     fn admits(&self, job: &Job, url: &Url) -> bool {
-        if job.depth == 0 {
+        if job.depth == 0 && matches!(job.via, Via::Start | Via::Redirect | Via::MetaRefresh) {
             return true;
         }
         let internal = self.scope.contains(&norm::host(url));
@@ -290,6 +297,7 @@ pub async fn run(
     let cancel = control.cancel.clone();
     cfg.validate()?;
     let (include, exclude) = cfg.compile_patterns()?;
+    let phrases = cfg.compile_phrases()?;
 
     let mut seeds = Vec::with_capacity(seed_urls.len());
     let mut seed_hosts = HashSet::new();
@@ -321,6 +329,7 @@ pub async fn run(
         aux_client: fetch::build_client(&cfg, true)?,
         scope: Scope { hosts: RwLock::new(seed_hosts), include_subdomains: cfg.include_subdomains },
         include,
+        phrases,
         exclude,
         fallback_delay,
         frontier: Mutex::new(Frontier::new()),
@@ -328,6 +337,7 @@ pub async fn run(
         robots: Mutex::new(HashMap::new()),
         sitemap_urls: Mutex::new(HashMap::new()),
         sitemap_backlog: Mutex::new(Vec::new()),
+        sitemaps: Mutex::new((Vec::new(), Vec::new())),
         start_folders: RwLock::new(seeds.iter().map(start_folder).collect()),
         main_address_set: AtomicBool::new(false),
         diagnostics: Mutex::new(Vec::new()),
@@ -364,7 +374,7 @@ pub async fn run(
     let mut sitemap_phase = false;
 
     let concurrency = ctx.cfg.concurrency.max(1);
-    let mut tasks: JoinSet<(String, anyhow::Result<bool>)> = JoinSet::new();
+    let mut tasks: JoinSet<(String, anyhow::Result<Option<bool>>)> = JoinSet::new();
     let (mut dispatched, mut crawled, mut errors) = (0u64, 0u64, 0u64);
     let mut fatal: Option<anyhow::Error> = None;
 
@@ -418,7 +428,10 @@ pub async fn run(
         };
         let paused = control.is_paused();
         match joined {
-            Some(Ok((url, Ok(is_error)))) => {
+            // A typed address that only led to the main address: not a
+            // page of the site, so it uses none of the URL budget either.
+            Some(Ok((_, Ok(None)))) => dispatched -= 1,
+            Some(Ok((url, Ok(Some(is_error))))) => {
                 crawled += 1;
                 errors += u64::from(is_error);
                 report(if paused { Phase::Paused } else { phase }, crawled, errors, tasks.len(), Some(url));
@@ -447,10 +460,15 @@ pub async fn run(
     }
     drop(ctx.writer);
     let diagnostics = std::mem::take(&mut *ctx.diagnostics.lock().unwrap());
-    let store = writer_thread
+    let (sitemap_files, sitemap_entries) = std::mem::take(&mut *ctx.sitemaps.lock().unwrap());
+    let mut store = writer_thread
         .join()
         .map_err(|_| anyhow::anyhow!("the crawl database writer panicked"))??;
     store.set_meta("diagnostics", &serde_json::to_string(&diagnostics)?)?;
+    if ctx.cfg.follow_sitemaps {
+        store.record_sitemaps(&sitemap_files, &sitemap_entries)?;
+        store.set_meta("sitemaps_read", "1")?;
+    }
     if let Some(e) = fatal {
         let _ = store.set_meta("status", "failed");
         return Err(e);
@@ -502,19 +520,24 @@ fn spawn_writer(
 }
 
 /// Fetch, parse and record one URL; push its discoveries. Returns whether
-/// the URL counts as an error. `Err` means the result could not be stored.
-async fn process_job(ctx: &Ctx, job: &Job, url: Url) -> anyhow::Result<bool> {
+/// the URL counts as an error, or `None` when it is not counted as crawled
+/// (see `UrlOutcome::counted`). `Err` means the result could not be stored.
+async fn process_job(ctx: &Ctx, job: &Job, url: Url) -> anyhow::Result<Option<bool>> {
     let cfg = &ctx.cfg;
     let host = norm::host(&url);
     let internal = ctx.scope.contains(&host);
     // Pages on other sites, and outside the start folder, are checked but
     // their links are not followed (unless the crawl is unbounded).
     let extract = (internal && ctx.in_start_folder(&job.url)) || !cfg.restrict_to_seed_domain;
+    // Known before the fetch, so even a URL robots.txt blocks says so.
+    let listed = ctx.sitemap_urls.lock().unwrap().get(&job.url).cloned();
     let base = UrlRecord {
         url: job.url.clone(),
         depth: job.depth,
         internal,
         found_via: job.via.as_str(),
+        in_sitemap: listed.is_some(),
+        sitemap_lastmod: listed.flatten(),
         ..Default::default()
     };
 
@@ -528,7 +551,7 @@ async fn process_job(ctx: &Ctx, job: &Job, url: Url) -> anyhow::Result<bool> {
             },
             vec![],
         )?;
-        return Ok(true);
+        return Ok(Some(true));
     }
 
     let mut robots_blocked = false;
@@ -546,7 +569,7 @@ async fn process_job(ctx: &Ctx, job: &Job, url: Url) -> anyhow::Result<bool> {
                 },
                 vec![],
             )?;
-            return Ok(false);
+            return Ok(Some(false));
         }
         if cfg.respects_robots()
             && let Some(d) = robots_txt.as_deref().and_then(|r| r.group_for(&cfg.user_agent)?.crawl_delay) {
@@ -563,8 +586,12 @@ async fn process_job(ctx: &Ctx, job: &Job, url: Url) -> anyhow::Result<bool> {
     }
     ctx.control.resumed().await;
 
+    // HTML pages to extract; the site's own PDFs and images to inspect.
     let want_html = |st: reqwest::StatusCode, ct: Option<&str>| {
-        extract && st.is_success() && classify::classify(Some(st.as_u16()), ct, &url) == ResourceType::Html
+        let rt = classify::classify(Some(st.as_u16()), ct, &url);
+        st.is_success()
+            && ((extract && rt == ResourceType::Html)
+                || (internal && matches!(rt, ResourceType::Pdf | ResourceType::Image)))
     };
     let (mut rendered, mut render_error, mut raw_html) = (false, None, None);
     let outcome = match fetch::fetch(&ctx.client, &url, cfg.max_response_bytes, cfg.retries, want_html).await {
@@ -584,14 +611,20 @@ async fn process_job(ctx: &Ctx, job: &Job, url: Url) -> anyhow::Result<bool> {
             record: UrlRecord {
                 resource_type: ResourceType::NoResponse.slug(),
                 error: Some(fetch::describe_error(&e)),
+                error_kind: Some(fetch::error_kind(&e)),
                 indexability: if e.is_timeout() { "Timeout" } else { "No Response" }.into(),
                 ..base
             },
             links: vec![],
             discovered: vec![],
+            counted: true,
         },
     };
 
+    if !outcome.counted {
+        ctx.enqueue(outcome.discovered);
+        return Ok(None);
+    }
     let mut record = outcome.record;
     record.robots_blocked = robots_blocked;
     record.rendered = rendered;
@@ -604,20 +637,19 @@ async fn process_job(ctx: &Ctx, job: &Job, url: Url) -> anyhow::Result<bool> {
         record.js_only_links = Some(js_links as i64);
         record.js_only_words = Some(page.word_count.saturating_sub(before.word_count) as i64);
     }
-    if let Some(lastmod) = ctx.sitemap_urls.lock().unwrap().get(&job.url) {
-        record.in_sitemap = true;
-        record.sitemap_lastmod = lastmod.clone();
-    }
     let is_error = record.error.is_some() || record.status.is_some_and(|s| s >= 400);
     ctx.write(record, outcome.links)?;
     ctx.enqueue(outcome.discovered);
-    Ok(is_error)
+    Ok(Some(is_error))
 }
 
 struct UrlOutcome {
     record: UrlRecord,
     links: Vec<LinkRecord>,
     discovered: Vec<Discovered>,
+    /// False for a typed start address that only led to the site's main
+    /// address: it is neither recorded nor counted as crawled.
+    counted: bool,
 }
 
 struct Discovered {
@@ -638,6 +670,7 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
         resource_type: rt.slug(),
         size: f.size,
         response_ms: Some(f.elapsed_ms),
+        ttfb_ms: Some(f.ttfb_ms),
         x_robots_tag: f.x_robots_tag,
         headers: Some(f.headers),
         truncated: f.truncated,
@@ -646,6 +679,29 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
 
     if rt == ResourceType::Redirect {
         let target = f.location.as_deref().and_then(|l| norm::resolve_key(url, l));
+        // The typed address redirects to the same page on the site's main
+        // address (http -> https, www -> bare, a missing trailing slash):
+        // that is the address being corrected, not a page of the site. The
+        // crawl starts over from the main address, exactly as if it had been
+        // typed, and this hop is not counted. Should a page link to it, it
+        // is crawled then as the redirect it is.
+        let corrected = (job.via == Via::Start)
+            .then_some(target.as_deref())
+            .flatten()
+            .and_then(|t| Url::parse(t).ok())
+            .filter(|t| same_address(url, t));
+        if let Some(main) = corrected {
+            ctx.scope.add(norm::host(&main));
+            ctx.start_folders.write().unwrap().push(start_folder(&main));
+            ctx.frontier.lock().unwrap().forget(&job.url);
+            ctx.note(format!("Start address {} redirects ({}) to {}; the crawl starts there", job.url, f.status, main));
+            return UrlOutcome {
+                record: base,
+                links: vec![],
+                discovered: vec![Discovered { url: main.to_string(), depth: 0, redirect_count: job.redirect_count + 1, via: Via::Start }],
+                counted: false,
+            };
+        }
         let mut discovered = vec![];
         if let Some(t) = &target {
             // A seed that redirects to another host (example.com -> www.)
@@ -670,20 +726,29 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
             },
             links: vec![],
             discovered,
+            counted: true,
         };
     }
 
     let Some(html) = f.body.filter(|_| rt == ResourceType::Html) else {
-        // Non-HTML, error statuses, or external pages: headers only.
+        // Non-HTML, error statuses, or external pages: headers only, plus
+        // what a PDF or image says about itself.
         let indexable = f.status == 200 && !header_noindex;
+        let file = f.bytes.as_deref().and_then(|b| match rt {
+            ResourceType::Pdf => Some(crate::files::pdf(b, !f.truncated)),
+            ResourceType::Image => Some(crate::files::image_size(b)),
+            _ => None,
+        });
         return UrlOutcome {
             record: UrlRecord {
                 indexable,
                 indexability: indexability_label(f.status, header_noindex, false),
+                file,
                 ..base
             },
             links: vec![],
             discovered: vec![],
+            counted: true,
         };
     };
 
@@ -695,7 +760,7 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
     // The start page answers on the site's other address (www or not, http
     // or https) without redirecting, and names the main address as its
     // canonical: the crawl moves there, so the result is the same whichever
-    // address was typed. The typed address stays as one canonicalised page.
+    // address was typed.
     let start_page = job.depth == 0 && matches!(job.via, Via::Start | Via::Redirect | Via::MetaRefresh);
     let moved_to = start_page
         .then(|| main_address(url, page.canonical.as_deref()?))
@@ -713,13 +778,29 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
             norm::origin(url),
             norm::origin(main)
         ));
+        // Like a corrected start address, the typed copy is not counted as a
+        // page of the site; a link to it gets it crawled as one.
+        ctx.frontier.lock().unwrap().forget(&job.url);
+        return UrlOutcome {
+            record: base,
+            links: vec![],
+            discovered: vec![Discovered { url: norm::key(main), depth: 0, redirect_count: job.redirect_count, via: Via::Start }],
+            counted: false,
+        };
+    }
+
+    // Custom search, on the site's own pages only.
+    let (forbidden, required) = &ctx.phrases;
+    let (mut custom_found, mut custom_missing) = (None, None);
+    if extract && (!forbidden.is_empty() || !required.is_empty()) {
+        let hay = |p: &crate::config::Phrase| if p.html { html.as_str() } else { page.text.as_str() };
+        let join = |v: Vec<&str>| (!v.is_empty()).then(|| v.join("; "));
+        custom_found = join(forbidden.iter().filter(|p| p.regex.is_match(hay(p))).map(|p| p.label.as_str()).collect());
+        custom_missing = join(required.iter().filter(|p| !p.regex.is_match(hay(p))).map(|p| p.label.as_str()).collect());
     }
 
     let mut links = Vec::with_capacity(page.links.len());
     let mut discovered = vec![];
-    if let Some(main) = &moved_to {
-        discovered.push(Discovered { url: norm::key(main), depth: 0, redirect_count: job.redirect_count, via: Via::Start });
-    }
     for l in &page.links {
         let to_internal = ctx.scope.contains_url(&l.url);
         let nofollow = l.nofollow || page.nofollow;
@@ -733,13 +814,13 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
         });
         // Pages only the sitemap led to are read, but no depth can be given
         // to what they link to: the link crawl already found what it could.
-        // After a move to the main address, this copy's links are not
-        // followed: they lead to the same pages on the other address.
-        if extract && moved_to.is_none() && job.via != Via::Sitemap && should_follow(cfg, l.kind, nofollow, to_internal) {
+        if extract && job.via != Via::Sitemap && should_follow(cfg, l.kind, nofollow, to_internal) {
             let via = match l.kind {
                 LinkKind::Anchor => Via::Link,
                 LinkKind::Canonical => Via::Canonical,
                 LinkKind::Hreflang => Via::Hreflang,
+                LinkKind::Next | LinkKind::Prev => Via::Pagination,
+                LinkKind::Amphtml => Via::Amp,
                 _ => Via::Resource,
             };
             discovered.push(Discovered { url: l.url.clone(), depth: job.depth + 1, redirect_count: 0, via });
@@ -759,10 +840,13 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
             indexable,
             indexability: indexability_label(f.status, noindex, canonicalised),
             page: Some(page),
+            custom_found,
+            custom_missing,
             ..base
         },
         links,
         discovered,
+        counted: true,
     }
 }
 
@@ -774,6 +858,18 @@ fn main_address(page: &Url, canonical: &str) -> Option<Url> {
     let c = Url::parse(canonical).ok()?;
     let other_address = norm::origin(&c) != norm::origin(page) && norm::host_twins(&norm::host(page), &norm::host(&c));
     (other_address && c.path() == page.path()).then_some(c)
+}
+
+/// Whether `to` is the page `from` names on the same site, written another
+/// way: the other scheme, the `www.` or bare host, or with or without the
+/// trailing slash. A redirect between them corrects the address; a redirect
+/// to another path (`/` -> `/en/`) is a real redirect of the site.
+fn same_address(from: &Url, to: &Url) -> bool {
+    let path = |u: &Url| u.path().trim_end_matches('/').to_string();
+    norm::key(from) != norm::key(to)
+        && norm::host_twins(&norm::host(from), &norm::host(to))
+        && path(from) == path(to)
+        && from.query() == to.query()
 }
 
 /// Whether a discovered link is queued for crawling/checking.
@@ -789,6 +885,9 @@ fn should_follow(cfg: &CrawlConfig, kind: LinkKind, nofollow: bool, internal: bo
         }
         LinkKind::Canonical => internal && cfg.follow_canonicals,
         LinkKind::Hreflang => internal && cfg.follow_hreflang,
+        // Pagination and AMP versions are crawled like canonicals: they are
+        // pages of the site search engines are told about.
+        LinkKind::Next | LinkKind::Prev | LinkKind::Amphtml => internal,
         // Meta refresh targets are queued as redirects by the caller.
         LinkKind::Redirect => false,
     }
@@ -849,7 +948,8 @@ fn inside_folders(url: &str, folders: &[String]) -> bool {
 /// remember every listed URL with its lastmod, and keep the ones in scope as
 /// a backlog for after the link crawl. Returns how many URLs are listed.
 async fn read_sitemaps(ctx: &Ctx, seeds: &[Url]) -> usize {
-    let mut pending: Vec<(String, u32)> = vec![];
+    // (address, index level, named by robots.txt or an index rather than guessed)
+    let mut pending: Vec<(String, u32, bool)> = vec![];
     let mut origins_seen = HashSet::new();
     for seed in seeds {
         let origin = norm::origin(seed);
@@ -862,15 +962,17 @@ async fn read_sitemaps(ctx: &Ctx, seeds: &[Url]) -> usize {
         };
         if declared.is_empty() {
             ctx.note(format!("Sitemaps: none declared in robots.txt for {origin}; trying {origin}/sitemap.xml"));
-            pending.push((format!("{origin}/sitemap.xml"), 0));
+            pending.push((format!("{origin}/sitemap.xml"), 0, false));
         } else {
-            pending.extend(declared.into_iter().map(|s| (s, 0)));
+            pending.extend(declared.into_iter().map(|s| (s, 0, true)));
         }
     }
 
     let mut fetched_sitemaps = HashSet::new();
     let mut listed_total = 0;
-    while let Some((sm_url, level)) = pending.pop() {
+    let mut files = vec![];
+    let mut entries = vec![];
+    while let Some((sm_url, level, declared)) = pending.pop() {
         if fetched_sitemaps.len() >= MAX_SITEMAP_FILES || !fetched_sitemaps.insert(sm_url.clone()) {
             continue;
         }
@@ -878,18 +980,37 @@ async fn read_sitemaps(ctx: &Ctx, seeds: &[Url]) -> usize {
             ctx.note(format!("Sitemap {sm_url}: not a valid address"));
             continue;
         };
-        let xml = match fetch::fetch(&ctx.aux_client, &u, SITEMAP_MAX_BYTES, 1, |st, _| st.is_success()).await {
-            Ok(f) if (200..300).contains(&f.status) => f.body.unwrap_or_default(),
+        let internal = ctx.scope.contains(&norm::host(&u));
+        let fetched = fetch::fetch(&ctx.aux_client, &u, SITEMAP_MAX_BYTES, 1, |st, _| st.is_success()).await;
+        let f = match fetched {
+            Ok(f) if (200..300).contains(&f.status) => f,
             Ok(f) => {
                 ctx.note(format!("Sitemap {sm_url}: answered {}, not read", f.status));
+                // A guessed /sitemap.xml that is not there is no problem: the
+                // site has none at that address. A named one is broken.
+                if declared {
+                    files.push(SitemapFile {
+                        url: norm::key(&u), internal, status: Some(f.status), content_type: f.content_type,
+                        size: f.size, response_ms: Some(f.elapsed_ms), level, ..Default::default()
+                    });
+                }
                 continue;
             }
             Err(e) => {
                 ctx.note(format!("Sitemap {sm_url}: could not be fetched ({})", fetch::describe_error(&e)));
+                if declared {
+                    files.push(SitemapFile { url: norm::key(&u), internal, error: Some(fetch::describe_error(&e)), level, ..Default::default() });
+                }
                 continue;
             }
         };
-        let doc = sitemap::parse(&xml);
+        // Redirects were followed: the file is where they led.
+        let file_url = Url::parse(&f.final_url).unwrap_or_else(|_| u.clone());
+        let file_key = norm::key(&file_url);
+        if file_key != norm::key(&u) && !fetched_sitemaps.insert(file_key.clone()) {
+            continue;
+        }
+        let doc = sitemap::parse(f.body.as_deref().unwrap_or(""));
         let what = if doc.sitemaps.is_empty() {
             format!("{} URLs", doc.urls.len())
         } else {
@@ -897,23 +1018,54 @@ async fn read_sitemaps(ctx: &Ctx, seeds: &[Url]) -> usize {
         };
         let warn = if doc.malformed { ", the XML is malformed" } else if doc.urls.is_empty() && doc.sitemaps.is_empty() { ", nothing listed" } else { "" };
         ctx.note(format!("Sitemap {sm_url}: {what}{warn}"));
+        let mut file = SitemapFile {
+            url: file_key.clone(),
+            internal: ctx.scope.contains(&norm::host(&file_url)),
+            status: Some(f.status),
+            content_type: f.content_type,
+            size: f.size,
+            response_ms: Some(f.elapsed_ms),
+            truncated: f.truncated,
+            malformed: doc.malformed,
+            entries: doc.urls.len() as i64,
+            children: doc.sitemaps.len() as i64,
+            level,
+            ..Default::default()
+        };
         if level < MAX_SITEMAP_INDEX_DEPTH {
-            pending.extend(doc.sitemaps.into_iter().map(|s| (s, level + 1)));
+            pending.extend(doc.sitemaps.into_iter().map(|s| (s, level + 1, true)));
         }
+        let file_host = norm::host(&file_url);
+        let (mut slash, mut no_slash) = (0i64, 0i64);
         let mut listed = ctx.sitemap_urls.lock().unwrap();
         let mut backlog = ctx.sitemap_backlog.lock().unwrap();
         for (page, lastmod) in doc.urls.into_iter().zip(doc.lastmods) {
-            let Ok(pu) = Url::parse(&page) else { continue };
-            if !ctx.scope.contains(&norm::host(&pu)) {
-                continue;
+            let Ok(pu) = Url::parse(page.trim()) else { continue };
+            let host = norm::host(&pu);
+            if host != file_host {
+                file.other_hosts += 1;
+            } else if pu.scheme() != file_url.scheme() {
+                file.other_scheme += 1;
+            }
+            // Folder-style paths only: "/a/" against "/a", never "/a.html".
+            let last = pu.path().rsplit('/').next().unwrap_or("");
+            if pu.path() != "/" && !last.contains('.') {
+                if pu.path().ends_with('/') { slash += 1 } else { no_slash += 1 }
             }
             let key = norm::key(&pu);
-            if listed.insert(key.clone(), lastmod).is_none() {
+            let in_scope = ctx.scope.contains(&host);
+            entries.push(SitemapEntry { sitemap: file_key.clone(), url: key.clone(), lastmod: lastmod.clone(), in_scope });
+            if in_scope && listed.insert(key.clone(), lastmod).is_none() {
                 listed_total += 1;
                 backlog.push(key);
             }
         }
+        file.slash_mixed = slash.min(no_slash);
+        files.push(file);
     }
+    let mut out = ctx.sitemaps.lock().unwrap();
+    out.0.extend(files);
+    out.1.extend(entries);
     listed_total
 }
 
@@ -951,6 +1103,19 @@ mod tests {
         assert_eq!(m("https://shop.example.com/"), None, "a subdomain is not the same address");
         let www = Url::parse("https://www.example.com/blog/").unwrap();
         assert_eq!(main_address(&www, "https://example.com/blog/").map(|u| u.to_string()).as_deref(), Some("https://example.com/blog/"));
+    }
+
+    #[test]
+    fn address_corrections() {
+        let s = |a: &str, b: &str| same_address(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
+        assert!(s("http://krawler.com/", "https://krawler.com/"));
+        assert!(s("https://www.krawler.com/", "https://krawler.com/"));
+        assert!(s("http://www.krawler.com/", "https://krawler.com/"));
+        assert!(s("https://krawler.com/about", "https://krawler.com/about/"), "a trailing slash");
+        assert!(!s("https://krawler.com/", "https://krawler.com/"), "the same address");
+        assert!(!s("https://krawler.com/", "https://krawler.com/en/"), "another page");
+        assert!(!s("https://krawler.com/", "https://blog.krawler.com/"), "another host");
+        assert!(!s("https://krawler.com/?a=1", "https://krawler.com/"), "another query");
     }
 
     #[test]

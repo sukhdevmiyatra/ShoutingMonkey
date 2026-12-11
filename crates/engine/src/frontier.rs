@@ -14,6 +14,8 @@ pub enum Via {
     Hreflang,
     Resource,
     Sitemap,
+    Pagination,
+    Amp,
 }
 
 impl Via {
@@ -27,6 +29,8 @@ impl Via {
             Via::Hreflang => "hreflang",
             Via::Resource => "resource",
             Via::Sitemap => "sitemap",
+            Via::Pagination => "pagination",
+            Via::Amp => "amphtml",
         }
     }
 }
@@ -91,6 +95,13 @@ impl Frontier {
             }
         }
         None
+    }
+
+    /// Forget that a URL was visited, so a later link to it queues it again.
+    /// For a typed start address that only led to the site's main address:
+    /// it was not crawled as a page, and is one if a page links to it.
+    pub fn forget(&mut self, url: &str) {
+        self.visited.remove(url);
     }
 
     pub fn is_visited(&self, url: &str) -> bool {

@@ -884,13 +884,17 @@ name = "cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
+ "dirs",
  "embed-resource",
  "engine",
  "indicatif",
+ "rusqlite",
  "serde_json",
  "tokio",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -1524,6 +1528,7 @@ dependencies = [
  "chromiumoxide",
  "csv",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "percent-encoding",
  "psl",

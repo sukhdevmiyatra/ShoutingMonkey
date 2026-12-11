@@ -14,6 +14,7 @@ use engine::store::{Store, value_text};
 /// Checks this fixture cannot trigger, with the reason.
 const NOT_COVERED: &[(&str, &str)] = &[
     ("security.mixed_content", "needs HTTPS"),
+    ("security.redirect_to_http", "needs HTTPS"),
     ("security.insecure_form", "needs HTTPS"),
     ("security.hsts_missing", "needs HTTPS"),
     ("security.hsts_short", "needs HTTPS"),
@@ -30,7 +31,27 @@ const NOT_COVERED: &[(&str, &str)] = &[
     ("links.high_internal", "needs 1,000+ internal links"),
     ("performance.very_slow", "needs a 3 second response"),
     ("performance.large_html", "needs a 1 MB page"),
+    ("sitemap_files.too_many_urls", "needs a sitemap of 50,000+ URLs"),
+    ("sitemap_files.too_large", "needs a 50 MB sitemap"),
+    ("links.mixed_www", "needs a www host; covered by store::tests"),
+    ("sitemaps.none_readable", "needs a site without a sitemap; covered by crawls_without_robots_or_sitemap"),
+    ("page_titles.brand_only", "needs most titles to share a brand; covered by analysis::title_tests"),
+    ("page_titles.off_template", "needs most titles to share a brand; covered by analysis::title_tests"),
+    ("pdfs.over_10mb", "needs a 10 MB file"),
 ];
+
+/// A page written out in full, for markup `html()` cannot express.
+fn raw(body: &str) -> Page {
+    Page { status: 200, content_type: "text/html; charset=utf-8", location: None, body: body.as_bytes().to_vec() }
+}
+
+fn jsonld(title: &str, json: &str, body: &str) -> Page {
+    html(Some(title), &format!("<script type=\"application/ld+json\">{json}</script>"), body)
+}
+
+fn xml(body: String) -> Page {
+    Page { status: 200, content_type: "application/xml", location: None, body: body.into_bytes() }
+}
 
 struct Page {
     status: u16,
@@ -85,13 +106,30 @@ fn route(path: &str, base: &str, mode: Mode) -> Option<Page> {
                      adding clauses, and generally refusing to stop where a sensible summary would have ended long ago.";
     let long_alt = "An image whose alternative text goes on and on describing every last detail of the picture, the colours, the frame and the wall";
     let deep_url = format!("/{}", "segment/".repeat(16));
+    let secure = base.replacen("http://", "https://", 1);
+    let other_host = base.replacen("127.0.0.1", "localhost", 1);
     Some(match path {
         "/robots.txt" => Page {
             status: 200,
             content_type: "text/plain",
             location: None,
-            body: format!("User-agent: *\nDisallow: /private\nSitemap: {base}/sitemap.xml\n").into_bytes(),
+            body: format!(
+                "User-agent: *\nDisallow: /private\nSitemap: {base}/sitemap.xml\nSitemap: {base}/sitemap-index.xml\n\
+                 Sitemap: {base}/sitemap-missing.xml\nSitemap: {base}/sitemap-empty.xml\nSitemap: {base}/sitemap-bad.xml\n"
+            )
+            .into_bytes(),
         },
+        // An index listing an index (not allowed) that lists a sitemap with
+        // a URL on another host, one on the other scheme, a robots-blocked
+        // one, a duplicate, and folder URLs with and without the slash.
+        "/sitemap-index.xml" => xml(format!("<sitemapindex><sitemap><loc>{base}/sitemap-nested.xml</loc></sitemap></sitemapindex>")),
+        "/sitemap-nested.xml" => xml(format!("<sitemapindex><sitemap><loc>{base}/sitemap-extra.xml</loc></sitemap></sitemapindex>")),
+        "/sitemap-extra.xml" => xml(format!(
+            "<urlset><url><loc>{base}/</loc></url><url><loc>{other_host}/x</loc></url><url><loc>{secure}/about</loc></url>\
+             <url><loc>{base}/private/listed</loc></url><url><loc>{base}/blog/</loc></url><url><loc>{base}/excluded-page</loc></url></urlset>"
+        )),
+        "/sitemap-empty.xml" => xml("<urlset></urlset>".into()),
+        "/sitemap-bad.xml" => xml(format!("<urlset><url><loc>{base}/dup-a</loc></url><url><loc>{base}/dup-b</lox></url></urlset>")),
         "/sitemap.xml" => Page {
             status: 200,
             content_type: "application/xml",
@@ -99,7 +137,7 @@ fn route(path: &str, base: &str, mode: Mode) -> Option<Page> {
             body: format!(
                 "<?xml version=\"1.0\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\
                  <url><loc>{base}/</loc><lastmod>2999-01-01</lastmod></url><url><loc>{base}/orphan</loc><lastmod>yesterday</lastmod></url>\
-                 <url><loc>{base}/noindex</loc></url><url><loc>{base}/redirect-1</loc></url><url><loc>{base}/missing</loc></url></urlset>"
+                 <url><loc>{base}/noindex</loc></url><url><loc>{base}/dated-old</loc><lastmod>2020-01-01</lastmod></url><url><loc>{base}/redirect-1</loc></url><url><loc>{base}/missing</loc></url></urlset>"
             )
             .into_bytes(),
         },
@@ -120,7 +158,14 @@ fn route(path: &str, base: &str, mode: Mode) -> Option<Page> {
                  <img src=\"/img/photo.png\"> <img src=\"/img/missing.png\" alt=\"Missing\"> <img src=\"/img/big.png\" alt=\"Big\">
                  <img src=\"/img/photo.png\" alt=\"{long_alt}\"> <a href=\"/refresh\">Refresh</a> <a href=\"/blog/\">Blog</a>
                  <a href=\"/headers\">Headers</a> <a href=\"/slow\">Slow</a> <a href=\"/headings\">Headings</a>
-                 <a href=\"/no-lang\">No language</a> <a href=\"/bad-json\">Bad JSON</a> <a href=\"/canonical-chain\">Chain</a>",
+                 <a href=\"/no-lang\">No language</a> <a href=\"/bad-json\">Bad JSON</a> <a href=\"/canonical-chain\">Chain</a>
+                 <a href=\"/loop-a\">Loop</a> <a href=\"/canonical-blocked\">Blocked canonical</a> <a href=\"{secure}/dup-a\">Secure</a>
+                 <a href=\"/dup-a\">Duplicate page</a> <a href=\"/dup-b\">Duplicate page</a>
+                 <a href=\"/list/1\">Listing</a> <a href=\"/amp-src\">AMP source</a> <a href=\"/amp-src2\">AMP broken</a>
+                 <a href=\"/amp-src3\">AMP wrong</a> <a href=\"/amp/unlinked-back\">AMP one-way</a> <a href=\"/rich\">Rich</a>
+                 <a href=\"/dated-old\">Old news</a> <a href=\"/dated-bad\">Bad dates</a> <a href=\"/article\">Article</a>
+                 <a href=\"/docs/scan.pdf\">Scanned PDF</a> <img src=\"/img/huge.png\" alt=\"Huge\">
+                 <a href=\"/lorem\">Placeholder</a> <a href=\"/about\"><img src=\"/img/photo.png\" alt=\"\"></a>",
                 words(220)
             ),
         ),
@@ -160,7 +205,7 @@ fn route(path: &str, base: &str, mode: Mode) -> Option<Page> {
             "<h1>Schema</h1><a href=\"/\">Home</a>",
         ),
         "/headers" | "/slow" => html(Some("A page whose response headers need work"), "", "<h1>Headers</h1><a href=\"/\">Home</a>"),
-        "/headings" => html(Some("A page whose headings skip a level"), "", "<h1></h1><h2>Section</h2><h4>Skipped a level</h4><a href=\"/\">Home</a>"),
+        "/headings" => html(Some("A page whose headings skip a level"), "", "<h1></h1><h2>Section</h2><h4>Skipped a level</h4><h3> </h3><a href=\"/\">Home</a>"),
         "/no-lang" => Page {
             status: 200,
             content_type: "text/html",
@@ -172,6 +217,68 @@ fn route(path: &str, base: &str, mode: Mode) -> Option<Page> {
             "<script type=\"application/ld+json\">{\"@type\": \"Organization\",}</script>",
             "<h1>Bad JSON</h1><a href=\"/\">Home</a>",
         ),
+        "/canonical-blocked" => html(Some("Canonical pointing at a blocked page"), &format!("<link rel=\"canonical\" href=\"{base}/private/canon\">"), "<h1>Blocked</h1><a href=\"/\">Home</a>"),
+        // Pagination: page 1 names page 2 only in rel=next (never in a
+        // link), twice over and once itself; page 2 points back at the wrong
+        // page, on to a missing page 3, and is canonicalised to page 1.
+        "/list/1" => html(
+            Some("Listing, first page"),
+            "<link rel=\"next\" href=\"/list/2\"><link rel=\"next\" href=\"/list/1\">",
+            "<h1>Listing</h1><a href=\"/\">Home</a>",
+        ),
+        "/list/2" => html(
+            Some("Listing, second page"),
+            &format!("<link rel=\"prev\" href=\"/list/9\"><link rel=\"next\" href=\"/list/3\"><link rel=\"canonical\" href=\"{base}/list/1\">"),
+            "<h1>Listing 2</h1><a href=\"/\">Home</a><a href=\"/list/3\">Next</a>",
+        ),
+        // AMP: a source whose AMP page lacks a canonical and the runtime and
+        // is noindex; one pointing at a missing page; one at a normal page;
+        // and an AMP page whose canonical never names it back.
+        "/amp-src" => html(Some("Page with an AMP version"), "<link rel=\"amphtml\" href=\"/amp/page\">", "<h1>Source</h1><a href=\"/\">Home</a>"),
+        "/amp-src2" => html(Some("Page with a missing AMP version"), "<link rel=\"amphtml\" href=\"/amp/missing\">", "<h1>Source 2</h1><a href=\"/\">Home</a>"),
+        "/amp-src3" => html(Some("Page whose AMP link is a normal page"), "<link rel=\"amphtml\" href=\"/dead-end\">", "<h1>Source 3</h1><a href=\"/\">Home</a>"),
+        "/amp/page" => raw("<!doctype html><html amp lang=\"en\"><head><title>AMP page</title><meta name=\"robots\" content=\"noindex\"></head><body><h1>AMP</h1></body></html>"),
+        "/amp/unlinked-back" => raw(&format!(
+            "<!doctype html><html \u{26a1} lang=\"en\"><head><title>AMP page one way</title><link rel=\"canonical\" href=\"{base}/about\">\
+             <script async src=\"https://cdn.ampproject.org/v0.js\"></script><style amp-boilerplate>body{{}}</style></head><body><h1>AMP</h1></body></html>"
+        )),
+        // Structured data: a Product with no offers, a reference to an @id
+        // never defined, and an FAQ question the page does not show.
+        "/rich" => jsonld(
+            "Rich result markup with gaps",
+            r##"{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"#page","publisher":{"@id":"#org"}},
+                {"@type":"Product","name":"Mug"},
+                {"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is the mug dishwasher safe?","acceptedAnswer":{"@type":"Answer","text":"Yes"}}]}]}"##,
+            "<h1>Mug</h1><p>A plain mug.</p><a href=\"/\">Home</a>",
+        ),
+        "/dated-old" => jsonld(
+            "News from a while back",
+            r##"{"@context":"https://schema.org","@type":"WebPage","datePublished":"2023-03-01","dateModified":"2021-01-01"}"##,
+            "<h1>Old news</h1><a href=\"/\">Home</a>",
+        ),
+        "/dated-bad" => html(
+            Some("Dates written the wrong way"),
+            "<meta property=\"article:published_time\" content=\"March 3, 2024\">\
+             <script type=\"application/ld+json\">{\"@type\":\"WebPage\",\"dateModified\":\"2999-01-01\"}</script>",
+            "<h1>Bad dates</h1><a href=\"/\">Home</a>",
+        ),
+        "/article" => jsonld("An article without a date", r##"{"@context":"https://schema.org","@type":"Article","headline":"Undated"}"##, "<h1>Undated</h1><a href=\"/\">Home</a>"),
+        "/lorem" => html(Some("Page still showing placeholder text"), "", "<h1>Draft</h1><p>Lorem ipsum dolor sit amet.</p><a href=\"/\">Home</a>"),
+        // A scanned PDF: one page, no fonts, no title.
+        "/docs/scan.pdf" => Page {
+            status: 200,
+            content_type: "application/pdf",
+            location: None,
+            body: b"%PDF-1.4\n1 0 obj << /Type /Page /Resources << /XObject << /Im1 2 0 R >> >> >> endobj\n%%EOF".to_vec(),
+        },
+        "/img/huge.png" => {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            b.extend_from_slice(&3000u32.to_be_bytes());
+            b.extend_from_slice(&2000u32.to_be_bytes());
+            Page { status: 200, content_type: "image/png", location: None, body: b }
+        }
+        "/loop-a" => redirect(301, "/loop-b"),
+        "/loop-b" => redirect(301, "/loop-a"),
         "/canonical-chain" => html(Some("Canonical pointing at another canonicalised page"), &format!("<link rel=\"canonical\" href=\"{base}/thin\">"), "<h1>Chain</h1><a href=\"/\">Home</a>"),
         "/de/" => html(Some("German version that does not link back"), "", "<h1>Deutsch</h1><a href=\"/\">Home</a>"),
         "/orphan" => html(Some("Only listed in the sitemap, linked from nowhere"), "", "<h1>Orphan</h1>"),
@@ -223,7 +330,7 @@ fn serve(mut stream: TcpStream, base: String, mode: Mode) {
         head.push_str(&format!("Location: {l}\r\n"));
     }
     if path == "/headers" {
-        head.push_str("Server: Apache/2.4.1\r\nContent-Security-Policy: script-src 'self' 'unsafe-inline'\r\nSet-Cookie: session=1; Path=/\r\n");
+        head.push_str("Cache-Control: no-store\r\nServer: Apache/2.4.1\r\nContent-Security-Policy: script-src 'self' 'unsafe-inline'\r\nSet-Cookie: session=1; Path=/\r\n");
     }
     head.push_str("\r\n");
     let _ = stream.write_all(head.as_bytes());
@@ -268,7 +375,14 @@ fn diagnostics(store: &Store) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_planted_problem_is_found() {
-    let (store, dir) = crawl(Mode::Normal, "/", "all", test_config()).await;
+    // One sitemap URL is excluded, so the sitemap lists a URL the crawl skips.
+    let cfg = CrawlConfig {
+        exclude_patterns: vec!["/excluded".into()],
+        forbidden_phrases: vec!["lorem ipsum".into()],
+        required_phrases: vec!["html:GTM-TEST".into()],
+        ..test_config()
+    };
+    let (store, dir) = crawl(Mode::Normal, "/", "all", cfg).await;
     let crawled: u64 = one(&store, "SELECT COUNT(*) FROM urls").parse().unwrap();
     assert!(crawled > 30, "only {crawled} URLs crawled");
 
@@ -301,7 +415,7 @@ async fn every_planted_problem_is_found() {
     assert_eq!(one(&store, "SELECT depth FROM urls WHERE url LIKE '%/about'"), "1", "linked from the start page");
     let d = diagnostics(&store);
     assert!(d.contains("robots.txt for") && d.contains("found"), "{d}");
-    assert!(d.contains("sitemap.xml: 5 URLs"), "{d}");
+    assert!(d.contains("sitemap.xml: 6 URLs"), "{d}");
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -317,6 +431,9 @@ async fn crawls_without_robots_or_sitemap() {
     let d = diagnostics(&store);
     assert!(d.contains("not found (404); everything may be crawled"), "{d}");
     assert!(d.contains("answered 404"), "{d}");
+    let (vi, fi) = checks::find("sitemaps.none_readable").expect("check exists");
+    assert_eq!(one(&store, &format!("SELECT COUNT(*) FROM urls WHERE {}", checks::condition(vi, fi))), "1", "the start page reports the missing sitemap");
+    assert_eq!(one(&store, "SELECT COUNT(*) FROM urls WHERE resource_type = 'sitemap'"), "0", "a guessed /sitemap.xml that is not there is no file error");
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -14,6 +14,8 @@ use engine::store::{Store, value_text};
 use indicatif::{ProgressBar, ProgressStyle};
 use tokio::sync::mpsc;
 
+mod mcp;
+
 #[derive(Parser)]
 #[command(name = "shoutingmonkey-cli", about = "ShoutingMonkey: a website crawler for SEO audits", version)]
 struct Cli {
@@ -58,6 +60,13 @@ struct CrawlArgs {
     /// Skip URLs matching this regex (repeatable).
     #[arg(long = "exclude")]
     excludes: Vec<String>,
+    /// Custom search: report pages containing this phrase (regex, case-insensitive;
+    /// prefix with html: to search the HTML instead of the text). Repeatable.
+    #[arg(long = "forbid")]
+    forbid: Vec<String>,
+    /// Custom search: report pages missing this phrase, e.g. html:GTM-ABC123. Repeatable.
+    #[arg(long = "require")]
+    require: Vec<String>,
     /// Render pages with JavaScript in a headless Edge/Chrome.
     #[arg(long)]
     render: bool,
@@ -85,7 +94,7 @@ struct CrawlArgs {
 #[derive(Subcommand)]
 enum Command {
     /// Crawl a website from one or more seed URLs.
-    Crawl(CrawlArgs),
+    Crawl(Box<CrawlArgs>),
     /// Write a starter configuration file.
     InitConfig {
         #[arg(default_value = "shoutingmonkey.toml")]
@@ -109,6 +118,16 @@ enum Command {
         /// As a Markdown reference page (the source of docs/CHECKS.md).
         #[arg(long)]
         markdown: bool,
+    },
+    /// Run as an MCP server on stdin/stdout, so AI agents (Claude Desktop,
+    /// Claude Code, Cursor, ...) can crawl sites and read the results.
+    Mcp {
+        /// Folder for crawls (default: the desktop app's, Documents\ShoutingMonkey crawls).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Only read existing crawls: do not offer start_crawl and stop_crawl.
+        #[arg(long)]
+        no_crawl: bool,
     },
     /// List the problems in a crawl database.
     Problems {
@@ -145,6 +164,8 @@ impl CrawlArgs {
         if let Some(v) = self.robots { cfg.robots_mode = v; }
         if !self.includes.is_empty() { cfg.include_patterns = self.includes.clone(); }
         if !self.excludes.is_empty() { cfg.exclude_patterns = self.excludes.clone(); }
+        if !self.forbid.is_empty() { cfg.forbidden_phrases = self.forbid.clone(); }
+        if !self.require.is_empty() { cfg.required_phrases = self.require.clone(); }
         if self.render { cfg.render_js = true; }
         if self.store_html { cfg.store_html = true; }
         if self.no_sitemaps { cfg.follow_sitemaps = false; }
@@ -317,7 +338,7 @@ fn run_summary(db: PathBuf) -> anyhow::Result<()> {
 async fn main() -> anyhow::Result<std::process::ExitCode> {
     let ok = |r: anyhow::Result<()>| r.map(|()| std::process::ExitCode::SUCCESS);
     match Cli::parse().cmd {
-        Command::Crawl(args) => run_crawl(args).await,
+        Command::Crawl(args) => run_crawl(*args).await,
         Command::InitConfig { path } => {
             std::fs::write(&path, CrawlConfig::sample_toml())?;
             println!("wrote {}", path.display());
@@ -326,6 +347,12 @@ async fn main() -> anyhow::Result<std::process::ExitCode> {
         Command::Export { db, out, query } => ok(run_export(db, out, query)),
         Command::Summary { db } => ok(run_summary(db)),
         Command::Problems { db, min, json } => ok(run_problems(db, min, json)),
+        Command::Mcp { dir, no_crawl } => {
+            // stdout carries the protocol: logs must go to stderr.
+            let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into());
+            let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).try_init();
+            ok(mcp::serve(dir.unwrap_or_else(mcp::default_crawls_dir), !no_crawl).await)
+        }
         Command::Checks { markdown: true } => {
             print!("{}", checks::reference_markdown());
             Ok(std::process::ExitCode::SUCCESS)

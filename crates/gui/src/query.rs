@@ -438,7 +438,7 @@ fn load_detail(store: &Store, url: &str) -> anyhow::Result<Detail> {
         description_px: int(&get("meta_description_px")).unwrap_or(0) as u32,
     };
     let link_type = "CASE l.kind WHEN 'a' THEN 'Hyperlink' WHEN 'img' THEN 'Image' WHEN 'script' THEN 'JavaScript' \
-        WHEN 'css' THEN 'CSS' WHEN 'iframe' THEN 'Iframe' WHEN 'canonical' THEN 'Canonical' WHEN 'hreflang' THEN 'Hreflang' ELSE l.kind END";
+        WHEN 'css' THEN 'CSS' WHEN 'iframe' THEN 'Iframe' WHEN 'canonical' THEN 'Canonical' WHEN 'hreflang' THEN 'Hreflang' WHEN 'next' THEN 'Pagination (Next)' WHEN 'prev' THEN 'Pagination (Prev)' WHEN 'amphtml' THEN 'AMP Version' ELSE l.kind END";
     let inlinks = store.query(
         &format!(
             "SELECT l.from_url AS \"From\", {link_type} AS \"Type\", l.anchor AS \"Anchor Text\",

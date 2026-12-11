@@ -74,6 +74,23 @@ pub struct CrawlConfig {
     pub include_patterns: Vec<String>,
     /// Never crawl URLs matching any of these regexes (seeds are exempt).
     pub exclude_patterns: Vec<String>,
+    /// Custom search: phrases no page should contain, such as "lorem
+    /// ipsum" or an old brand name. Case-insensitive regexes, matched
+    /// against the page's visible text, or its HTML with an `html:` prefix.
+    pub forbidden_phrases: Vec<String>,
+    /// Custom search: phrases every HTML page should contain, such as a
+    /// tracking ID (`html:GTM-ABC123`). Same syntax as `forbidden_phrases`.
+    pub required_phrases: Vec<String>,
+}
+
+/// One compiled custom-search phrase.
+#[derive(Debug, Clone)]
+pub struct Phrase {
+    /// As the user wrote it, for reports.
+    pub label: String,
+    pub regex: regex::Regex,
+    /// Match the raw HTML rather than the visible text.
+    pub html: bool,
 }
 
 impl Default for CrawlConfig {
@@ -107,6 +124,8 @@ impl Default for CrawlConfig {
             browser_path: String::new(),
             include_patterns: Vec::new(),
             exclude_patterns: Vec::new(),
+            forbidden_phrases: vec![],
+            required_phrases: vec![],
         }
     }
 }
@@ -166,7 +185,30 @@ impl CrawlConfig {
         anyhow::ensure!(self.timeout_secs > 0, "timeout must be at least 1 second");
         anyhow::ensure!(!self.user_agent.trim().is_empty(), "user agent must not be empty");
         self.compile_patterns()?;
+        self.compile_phrases()?;
         Ok(())
+    }
+
+    /// Compile the custom-search phrases: (forbidden, required).
+    pub fn compile_phrases(&self) -> anyhow::Result<(Vec<Phrase>, Vec<Phrase>)> {
+        let compile = |kind: &str, pats: &[String]| {
+            pats.iter()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .map(|p| {
+                    let (html, body) = match p.strip_prefix("html:") {
+                        Some(rest) => (true, rest.trim()),
+                        None => (false, p),
+                    };
+                    regex::RegexBuilder::new(body)
+                        .case_insensitive(true)
+                        .build()
+                        .map(|regex| Phrase { label: p.to_string(), regex, html })
+                        .map_err(|e| anyhow::anyhow!("invalid {kind} phrase {p:?}: {e}"))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+        };
+        Ok((compile("forbidden", &self.forbidden_phrases)?, compile("required", &self.required_phrases)?))
     }
 
     /// Compile include/exclude patterns, naming the first invalid one.

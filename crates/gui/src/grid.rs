@@ -244,8 +244,8 @@ fn header(ui: &mut egui::Ui, p: &Palette, id: egui::Id, rect: egui::Rect, cols: 
         state.widths[ci] = measure(ci);
     }
     if fit_all {
-        for ci in 0..cols.len() {
-            state.widths[ci] = measure(ci);
+        for (ci, w) in state.widths.iter_mut().enumerate().take(cols.len()) {
+            *w = measure(ci);
         }
     }
     if reset {

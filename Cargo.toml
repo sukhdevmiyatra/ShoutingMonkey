@@ -8,8 +8,8 @@ edition = "2024"
 authors = ["Sukhdev Miyatra <sukhdevmiyatra2@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/sukhdevmiyatra/ShoutingMonkey"
-description = "Free, open-source SEO spider for Windows: crawl a website and audit it for 100+ technical SEO issues. A lightweight Screaming Frog alternative in one portable exe."
-keywords = ["seo", "crawler", "seo-spider", "site-audit", "screaming-frog-alternative"]
+description = "Free, open-source SEO crawler for Windows: crawl a website and audit it for 160 technical SEO issues, from the desktop app, the command line or an AI agent over MCP. One portable exe."
+keywords = ["seo", "crawler", "seo-spider", "site-audit", "technical-seo"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
