@@ -106,7 +106,7 @@ impl Default for CrawlConfig {
             timeout_secs: 20,
             retries: 1,
             max_redirects: 5,
-            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 shoutingmonkey/0.1".to_string(),
+            user_agent: default_user_agent(),
             robots_mode: RobotsMode::Respect,
             include_subdomains: false,
             restrict_to_seed_domain: true,
@@ -130,8 +130,20 @@ impl Default for CrawlConfig {
     }
 }
 
-/// Current settings format. Version 2 changed the speed and depth defaults.
-pub const CONFIG_VERSION: u32 = 2;
+/// Current settings format. Version 2 changed the speed and depth defaults;
+/// version 3 the user agent.
+pub const CONFIG_VERSION: u32 = 3;
+
+/// The crawler says who it is. A browser's user agent on a connection that
+/// plainly is not that browser is what bot protection (Cloudflare and the
+/// like) blocks first, so an honest name gets further.
+pub fn default_user_agent() -> String {
+    format!("ShoutingMonkey/{} (+https://github.com/sukhdevmiyatra/ShoutingMonkey)", env!("CARGO_PKG_VERSION"))
+}
+
+/// The default before version 3: Chrome's user agent with ours appended.
+const OLD_DEFAULT_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 shoutingmonkey/0.1";
 
 impl CrawlConfig {
     /// Bring settings saved by an older version up to date: values that were
@@ -151,6 +163,9 @@ impl CrawlConfig {
             if self.max_redirects == 10 {
                 self.max_redirects = 5;
             }
+        }
+        if self.config_version < 3 && self.user_agent == OLD_DEFAULT_USER_AGENT {
+            self.user_agent = default_user_agent();
         }
         self.config_version = CONFIG_VERSION;
     }

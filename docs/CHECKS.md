@@ -1,6 +1,6 @@
 # ShoutingMonkey check reference
 
-Every technical SEO check ShoutingMonkey runs on a crawl: 160 issues (30 errors, 79 warnings, 51 notices) in 26 tabs. Each has a stable check id, used in reports, `--fail-on` and Crawl Compare.
+Every technical SEO check ShoutingMonkey runs on a crawl: 161 issues (31 errors, 79 warnings, 51 notices) in 26 tabs. Each has a stable check id, used in reports, `--fail-on` and Crawl Compare.
 
 This page is generated from the code (`shoutingmonkey-cli checks --markdown`), so it always matches what the app reports.
 
@@ -27,6 +27,7 @@ Other filters: All, HTML, JavaScript, CSS and Images.
 | Redirection (3xx) | Warning | Low | Internal URLs that send visitors somewhere else. Every link to one costs an extra round trip. | Point links straight at the final URL. Inlinks shows where each redirect is linked from. | `response_codes.redirection` |
 | Redirection (Meta Refresh) | Warning | Low | Pages that redirect with a meta refresh tag instead of an HTTP redirect. | Use a 301 redirect on the server, and link to the destination directly. | `response_codes.meta_refresh` |
 | Redirect Chain | Warning | Medium | Redirects that lead to another redirect before reaching a page. | Point the first URL straight at the final destination. Bulk Export > Reports > Redirect Chains lists every hop. | `response_codes.redirect_chain` |
+| Blocked by Bot Protection | Error | High | URLs where a bot-protection service (Cloudflare, Akamai, DataDome, AWS WAF or Imperva) answered with a challenge instead of the page, so the crawl could not see them. Search engines are usually let through, so the pages may be fine in search. | On your own site, allow ShoutingMonkey's user agent or your IP address in the protection settings (in Cloudflare, a WAF skip rule) and lower the crawl speed. Do not try to get around protection on sites you do not run. | `response_codes.bot_protection` |
 | Redirect Loop | Error | High | Redirects that lead back to an address already on their chain, so the page never loads. | Break the loop: point every URL on it straight at the page that should answer. | `response_codes.redirect_loop` |
 | Client Error (4xx) | Error | High | Internal URLs that answer 404 Not Found, 410 Gone or another client error. | Fix or remove the links to them, or redirect each to its closest replacement. | `response_codes.client_error` |
 | Server Error (5xx) | Error | High | Internal URLs where the server failed to answer. Search engines drop pages that keep failing. | Check the server's error log for these URLs. Errors that come and go often mean an overloaded server. | `response_codes.server_error` |

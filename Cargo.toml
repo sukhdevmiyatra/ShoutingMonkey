@@ -8,7 +8,7 @@ edition = "2024"
 authors = ["Sukhdev Miyatra <sukhdevmiyatra2@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/sukhdevmiyatra/ShoutingMonkey"
-description = "Free, open-source SEO crawler for Windows: crawl a website and audit it for 160 technical SEO issues, from the desktop app, the command line or an AI agent over MCP. One portable exe."
+description = "Free, open-source SEO crawler for Windows: crawl a website and audit it for 161 technical SEO issues, from the desktop app, the command line or an AI agent over MCP. One portable exe."
 keywords = ["seo", "crawler", "seo-spider", "site-audit", "technical-seo"]
 
 [workspace.dependencies]

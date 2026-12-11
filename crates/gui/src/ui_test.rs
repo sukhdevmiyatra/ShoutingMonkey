@@ -166,7 +166,7 @@ fn crawl_through_the_ui() {
     settle(&mut h, 300);
     // Start during a crawl asks first; Cancel keeps the crawl going.
     if h.state().running() {
-        h.get_by_label("Start").click();
+        h.get_by_label("Running…").click();
         settle(&mut h, 200);
         save(&mut h, "12b-restart-prompt");
         h.get_by_label("Cancel").click();

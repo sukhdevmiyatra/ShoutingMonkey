@@ -29,7 +29,7 @@ The release also includes `shoutingmonkey-cli.exe`, the same crawler for scripts
 ## What it covers
 
 - **Crawling**: internal pages, external links, images and other resources, XML sitemaps, canonicals, hreflang, redirects and meta refreshes. Optional JavaScript rendering with the Edge or Chrome already on your PC.
-- **160 checks** across response codes, indexability, titles, descriptions, headings, content, images, links, sitemaps, canonicals, hreflang, pagination, AMP, structured data, dates, PDFs, security and performance.
+- **161 checks** across response codes, indexability, titles, descriptions, headings, content, images, links, sitemaps, canonicals, hreflang, pagination, AMP, structured data, dates, PDFs, security and performance.
 - **Custom search**: flag pages that contain a phrase they should not (placeholder text, an old brand name) or lack one they should (a tracking code).
 - **Investigation**: inlinks, outlinks and anchor text, response headers, page source, redirect chains, SERP snippet preview with pixel widths, near-duplicate groups and crawl notes.
 - **Crawl Compare**: run the site again and see which issues were fixed and which are new.

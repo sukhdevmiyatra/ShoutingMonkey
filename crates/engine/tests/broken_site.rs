@@ -165,7 +165,8 @@ fn route(path: &str, base: &str, mode: Mode) -> Option<Page> {
                  <a href=\"/amp-src3\">AMP wrong</a> <a href=\"/amp/unlinked-back\">AMP one-way</a> <a href=\"/rich\">Rich</a>
                  <a href=\"/dated-old\">Old news</a> <a href=\"/dated-bad\">Bad dates</a> <a href=\"/article\">Article</a>
                  <a href=\"/docs/scan.pdf\">Scanned PDF</a> <img src=\"/img/huge.png\" alt=\"Huge\">
-                 <a href=\"/lorem\">Placeholder</a> <a href=\"/about\"><img src=\"/img/photo.png\" alt=\"\"></a>",
+                 <a href=\"/lorem\">Placeholder</a> <a href=\"/about\"><img src=\"/img/photo.png\" alt=\"\"></a>
+                 <a href=\"/bot-wall\">Protected</a>",
                 words(220)
             ),
         ),
@@ -263,6 +264,13 @@ fn route(path: &str, base: &str, mode: Mode) -> Option<Page> {
             "<h1>Bad dates</h1><a href=\"/\">Home</a>",
         ),
         "/article" => jsonld("An article without a date", r##"{"@context":"https://schema.org","@type":"Article","headline":"Undated"}"##, "<h1>Undated</h1><a href=\"/\">Home</a>"),
+        // What Cloudflare's bot check answers instead of the page.
+        "/bot-wall" => Page {
+            status: 403,
+            content_type: "text/html; charset=UTF-8",
+            location: None,
+            body: b"<!doctype html><html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>".to_vec(),
+        },
         "/lorem" => html(Some("Page still showing placeholder text"), "", "<h1>Draft</h1><p>Lorem ipsum dolor sit amet.</p><a href=\"/\">Home</a>"),
         // A scanned PDF: one page, no fonts, no title.
         "/docs/scan.pdf" => Page {
@@ -328,6 +336,9 @@ fn serve(mut stream: TcpStream, base: String, mode: Mode) {
     );
     if let Some(l) = page.location {
         head.push_str(&format!("Location: {l}\r\n"));
+    }
+    if path == "/bot-wall" {
+        head.push_str("Server: cloudflare\r\ncf-mitigated: challenge\r\n");
     }
     if path == "/headers" {
         head.push_str("Cache-Control: no-store\r\nServer: Apache/2.4.1\r\nContent-Security-Policy: script-src 'self' 'unsafe-inline'\r\nSet-Cookie: session=1; Path=/\r\n");
@@ -416,12 +427,26 @@ async fn every_planted_problem_is_found() {
     let d = diagnostics(&store);
     assert!(d.contains("robots.txt for") && d.contains("found"), "{d}");
     assert!(d.contains("sitemap.xml: 6 URLs"), "{d}");
+    assert!(d.contains("Bot protection: Cloudflare answered"), "{d}");
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// No robots.txt and no sitemap is normal for small sites: everything is
 /// crawled, and the summary says what was missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn stops_when_bot_protection_blocks_the_start_page() {
+    // The sitemap lists 6 more URLs: none of them is requested.
+    let (store, dir) = crawl(Mode::Normal, "/bot-wall", "walled", test_config()).await;
+    assert_eq!(one(&store, "SELECT COUNT(*) FROM urls WHERE resource_type = 'html'"), "1", "only the start page is requested");
+    let d = diagnostics(&store);
+    assert!(d.contains("Crawl stopped: Cloudflare bot protection answered the start page"), "{d}");
+    let (vi, fi) = checks::find("response_codes.bot_protection").expect("check exists");
+    assert_eq!(one(&store, &format!("SELECT COUNT(*) FROM urls WHERE {}", checks::condition(vi, fi))), "1");
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn crawls_without_robots_or_sitemap() {
     let (store, dir) = crawl(Mode::Bare, "/", "bare", test_config()).await;

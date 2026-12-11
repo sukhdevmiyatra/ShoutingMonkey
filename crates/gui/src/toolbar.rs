@@ -8,6 +8,9 @@ use crate::prefs::Mode;
 use crate::theme;
 
 const BUTTON: egui::Vec2 = vec2(78.0, 28.0);
+/// The progress bar and the slot for its label.
+const BAR_W: f32 = 110.0;
+const LABEL_W: f32 = 150.0;
 
 impl App {
     pub fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -17,8 +20,8 @@ impl App {
         let paused = self.run.as_ref().is_some_and(|r| r.is_paused());
         let stopping = self.run.as_ref().is_some_and(|r| r.stopping());
         ui.horizontal(|ui| {
-            // Four buttons, the progress meter and spacing.
-            let right_w = 4.0 * (BUTTON.x + 8.0) + 200.0 + 24.0;
+            // Four buttons, the progress meter, its label and spacing.
+            let right_w = 4.0 * (BUTTON.x + 8.0) + BAR_W + LABEL_W + 48.0;
             match self.prefs.mode {
                 Mode::Spider => {
                     let edit = egui::TextEdit::singleline(&mut self.address)
@@ -44,8 +47,15 @@ impl App {
                 }
             }
 
-            let start = egui::Button::new(RichText::new("Start").color(p.on_accent)).fill(p.accent).stroke(Stroke::NONE).min_size(BUTTON);
-            let hint = if running { "Stop this crawl and start a new one (Ctrl+Enter)" } else { "Start crawling (Ctrl+Enter)" };
+            // While a crawl runs the button dims and says so; clicking it
+            // still offers to replace the crawl.
+            let (start_text, start_fill) = if running {
+                (if paused { "Paused" } else { "Running…" }, p.accent.gamma_multiply(0.45))
+            } else {
+                ("Start", p.accent)
+            };
+            let start = egui::Button::new(RichText::new(start_text).color(p.on_accent)).fill(start_fill).stroke(Stroke::NONE).min_size(BUTTON);
+            let hint = if running { "A crawl is running. Click to stop it and start a new one (Ctrl+Enter)" } else { "Start crawling (Ctrl+Enter)" };
             if ui.add_enabled(!stopping, start).on_hover_text(hint).clicked() {
                 self.start_crawl(&ctx);
             }
@@ -69,7 +79,7 @@ impl App {
                             (Some(Ok(sum)), _) if sum.cancelled => "Stopped".to_string(),
                             (Some(Ok(_)), _) => "Completed".to_string(),
                             (Some(Err(_)), _) => "Failed".to_string(),
-                            (None, Phase::Discovering) => "Reading robots.txt".to_string(),
+                            (None, Phase::Discovering) => "Reading sitemaps".to_string(),
                             (None, Phase::Paused) => format!("Paused at {:.0}%", f * 100.0),
                             (None, Phase::SitemapUrls) => format!("Sitemap URLs {:.0}%", f * 100.0),
                             (None, Phase::Analysing | Phase::Finished) => "Analysing".to_string(),
@@ -79,10 +89,17 @@ impl App {
                     }
                     None => (0.0, "Not started".to_string()),
                 };
-                // Text beside the bar, not on it: legible on any fill.
-                let bar = egui::ProgressBar::new(fraction).desired_width(110.0).desired_height(8.0);
+                // Text beside the bar, not on it: legible on any fill. A fixed,
+                // truncating slot so long text never runs into the buttons.
+                let bar = egui::ProgressBar::new(fraction).desired_width(BAR_W).desired_height(8.0);
                 ui.add(if fraction > 0.0 { bar.fill(p.accent) } else { bar });
-                ui.label(label);
+                let active = running && !paused && !stopping;
+                ui.allocate_ui_with_layout(vec2(LABEL_W, BUTTON.y), Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(egui::Label::new(label).truncate());
+                    if active {
+                        ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                    }
+                });
             });
         });
     }

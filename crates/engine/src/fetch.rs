@@ -141,6 +141,27 @@ pub fn describe_error(e: &reqwest::Error) -> String {
     msg
 }
 
+/// The bot-protection service that answered instead of the site, judged
+/// from the status and the response headers ("name: value" lines), if any.
+pub fn bot_wall(status: u16, headers: &str) -> Option<&'static str> {
+    let h = headers.to_ascii_lowercase();
+    let has = |name: &str| h.lines().any(|l| l.starts_with(name));
+    let refused = matches!(status, 403 | 429);
+    if has("cf-mitigated:") {
+        Some("Cloudflare")
+    } else if has("x-datadome") || has("x-dd-b:") {
+        Some("DataDome")
+    } else if has("x-amzn-waf-action:") {
+        Some("AWS WAF")
+    } else if refused && h.lines().any(|l| l.trim() == "server: akamaighost") {
+        Some("Akamai")
+    } else if refused && has("x-iinfo:") {
+        Some("Imperva")
+    } else {
+        None
+    }
+}
+
 /// How much of an image is read to find its pixel size.
 const IMAGE_HEAD_BYTES: usize = 512 * 1024;
 
@@ -250,6 +271,14 @@ mod tests {
         let html = b"<html><head><meta charset=\"iso-8859-1\"></head>caf\xe9";
         assert!(decode_body(html, Some("text/html")).ends_with("café"));
         assert_eq!(decode_body("café".as_bytes(), None), "café");
+    }
+
+    #[test]
+    fn bot_walls() {
+        assert_eq!(bot_wall(403, "server: cloudflare\ncf-mitigated: challenge"), Some("Cloudflare"));
+        assert_eq!(bot_wall(403, "Server: AkamaiGHost"), Some("Akamai"));
+        assert_eq!(bot_wall(200, "server: AkamaiGHost"), None);
+        assert_eq!(bot_wall(403, "server: nginx"), None);
     }
 
     #[test]

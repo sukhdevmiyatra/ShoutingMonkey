@@ -240,6 +240,8 @@ mod tests {
         let ua = "Mozilla/5.0 (Windows NT 10.0) Chrome/126.0 shoutingmonkey/0.1";
         assert!(allows_for(Some(&r), ua, "/public"));
         assert!(!allows_for(Some(&r), ua, "/private"));
+        let ours = crate::config::default_user_agent();
+        assert!(allows_for(Some(&r), &ours, "/public") && !allows_for(Some(&r), &ours, "/private"), "the default matches its own token");
     }
 
     #[test]

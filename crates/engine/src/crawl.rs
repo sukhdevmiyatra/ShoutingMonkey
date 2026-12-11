@@ -210,6 +210,11 @@ struct Ctx {
     /// Set once the start page has pointed the crawl at the site's main
     /// address (see `main_address`), so it happens at most once.
     main_address_set: AtomicBool,
+    /// A crawl note about bot protection has been written.
+    bot_wall_noted: AtomicBool,
+    /// Bot protection answered for the start page itself: nothing else is
+    /// requested, since the site would refuse every URL in the same way.
+    start_blocked: AtomicBool,
     /// What happened with robots.txt and sitemaps, for the crawl summary.
     diagnostics: Mutex<Vec<String>>,
     renderer: Option<Renderer>,
@@ -340,6 +345,8 @@ pub async fn run(
         sitemaps: Mutex::new((Vec::new(), Vec::new())),
         start_folders: RwLock::new(seeds.iter().map(start_folder).collect()),
         main_address_set: AtomicBool::new(false),
+        bot_wall_noted: AtomicBool::new(false),
+        start_blocked: AtomicBool::new(false),
         diagnostics: Mutex::new(Vec::new()),
         renderer,
         writer,
@@ -396,6 +403,7 @@ pub async fn run(
             && !control.is_paused()
             && tasks.len() < concurrency
             && dispatched < ctx.cfg.max_urls
+            && !ctx.start_blocked.load(Ordering::SeqCst)
         {
             let Some(job) = ctx.frontier.lock().unwrap().pop() else { break };
             let Ok(url) = Url::parse(&job.url) else { continue };
@@ -411,7 +419,7 @@ pub async fn run(
         }
         if tasks.is_empty() {
             // Links are exhausted: crawl what only the sitemaps listed, once.
-            if !sitemap_phase && !cancel.is_cancelled() && dispatched < ctx.cfg.max_urls {
+            if !sitemap_phase && !cancel.is_cancelled() && dispatched < ctx.cfg.max_urls && !ctx.start_blocked.load(Ordering::SeqCst) {
                 sitemap_phase = true;
                 let n = ctx.release_sitemap_backlog();
                 if n > 0 {
@@ -663,6 +671,31 @@ struct Discovered {
 fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fetched, url: &Url) -> UrlOutcome {
     let cfg = &ctx.cfg;
     let rt = classify::classify(Some(f.status), f.content_type.as_deref(), url);
+    let wall = if f.status >= 400 { fetch::bot_wall(f.status, &f.headers) } else { None };
+    let start_page = job.depth == 0 && matches!(job.via, Via::Start | Via::Redirect | Via::MetaRefresh);
+    if let Some(service) = wall
+        && start_page
+        && !ctx.start_blocked.swap(true, Ordering::SeqCst)
+    {
+        ctx.bot_wall_noted.store(true, Ordering::SeqCst);
+        ctx.note(format!(
+            "Crawl stopped: {service} bot protection answered the start page {} with a challenge ({}) instead of the page. \
+             Every other URL would be refused the same way, so nothing more was requested. \
+             Search engines are usually let through, so this is about the crawler rather than the site's SEO. \
+             If it is your site, allow ShoutingMonkey's user agent or your IP address in {service}, then crawl again.",
+            job.url, f.status
+        ));
+    } else if let Some(service) = wall
+        && !ctx.bot_wall_noted.swap(true, Ordering::SeqCst)
+    {
+        ctx.note(format!(
+            "Bot protection: {service} answered {} with a challenge ({}) instead of the page, so the crawl cannot see it. \
+             Search engines are usually let through, so this is about the crawler rather than the site's SEO. \
+             If it is your site, allow ShoutingMonkey's user agent or your IP address in {service} and crawl more slowly. \
+             Response Codes > Blocked by Bot Protection lists every URL affected.",
+            job.url, f.status
+        ));
+    }
     let header_noindex = parse::is_noindex(f.x_robots_tag.as_deref().unwrap_or(""));
     let base = UrlRecord {
         status: Some(f.status),
@@ -761,7 +794,6 @@ fn process_response(ctx: &Ctx, job: &Job, base: UrlRecord, extract: bool, f: Fet
     // or https) without redirecting, and names the main address as its
     // canonical: the crawl moves there, so the result is the same whichever
     // address was typed.
-    let start_page = job.depth == 0 && matches!(job.via, Via::Start | Via::Redirect | Via::MetaRefresh);
     let moved_to = start_page
         .then(|| main_address(url, page.canonical.as_deref()?))
         .flatten()
